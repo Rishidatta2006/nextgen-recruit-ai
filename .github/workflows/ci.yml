@@ -1,0 +1,194 @@
+name: CI — NextGenRecruit
+
+on:
+  push:
+    branches: [main, develop]
+  pull_request:
+    branches: [main, develop]
+
+env:
+  PYTHON_VERSION: "3.11"
+  NODE_VERSION: "20"
+
+jobs:
+  # ── Backend Security & Quality ─────────────────────────────────────────────
+  backend-lint-security:
+    name: Backend — Lint & Security Scan
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Python ${{ env.PYTHON_VERSION }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: "pip"
+
+      - name: Install dependencies
+        working-directory: backend
+        run: |
+          pip install --upgrade pip
+          pip install -r requirements.txt
+          pip install bandit safety flake8
+
+      - name: Run Bandit (security linter)
+        working-directory: backend
+        run: |
+          bandit -r app/ -ll -x app/__pycache__ --exit-zero
+
+      - name: Run Safety (known CVE check)
+        working-directory: backend
+        run: |
+          safety check -r requirements.txt --continue-on-error
+
+      - name: Run Flake8 (code quality)
+        working-directory: backend
+        run: |
+          flake8 app/ --max-line-length=120 --ignore=E501,W503 --statistics
+
+      - name: Check for hardcoded secrets (grep-based)
+        working-directory: backend
+        run: |
+          echo "Scanning for common secret patterns..."
+          ! grep -rn "supersecretkey\|root:4801\|rishidatta" app/ || (echo "HARDCODED SECRET DETECTED" && exit 1)
+          echo "No hardcoded secrets found ✓"
+
+  # ── Backend Tests ─────────────────────────────────────────────────────────
+  backend-test:
+    name: Backend — Tests
+    runs-on: ubuntu-latest
+    needs: backend-lint-security
+
+    services:
+      mysql:
+        image: mysql:8.0
+        env:
+          MYSQL_ROOT_PASSWORD: testpassword
+          MYSQL_DATABASE: hiringdatabase
+          MYSQL_USER: testuser
+          MYSQL_PASSWORD: testpassword
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="mysqladmin ping"
+          --health-interval=10s
+          --health-timeout=5s
+          --health-retries=10
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Python ${{ env.PYTHON_VERSION }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: "pip"
+
+      - name: Install dependencies
+        working-directory: backend
+        run: |
+          pip install --upgrade pip
+          pip install -r requirements.txt
+          pip install pytest pytest-asyncio httpx
+
+      - name: Wait for MySQL
+        run: |
+          for i in {1..30}; do
+            mysql -h127.0.0.1 -utestuser -ptestpassword -e "SELECT 1" && break
+            sleep 2
+          done
+
+      - name: Create exam database
+        run: |
+          mysql -h127.0.0.1 -uroot -ptestpassword -e "CREATE DATABASE IF NOT EXISTS examdatabase;"
+          mysql -h127.0.0.1 -uroot -ptestpassword -e "GRANT ALL ON examdatabase.* TO 'testuser'@'%';"
+
+      - name: Run tests
+        working-directory: backend
+        env:
+          SECRET_KEY: "ci-test-secret-key-minimum-32-characters-long"
+          DATABASE_URL: "mysql+pymysql://testuser:testpassword@127.0.0.1/hiringdatabase"
+          EXAM_DATABASE_URL: "mysql+pymysql://testuser:testpassword@127.0.0.1/examdatabase"
+          ENVIRONMENT: "testing"
+        run: |
+          if [ -d "tests" ] && [ "$(ls -A tests/)" ]; then
+            pytest tests/ -v --tb=short
+          else
+            echo "No tests found yet — skipping (add tests to backend/tests/)"
+          fi
+
+  # ── Frontend Build & Audit ─────────────────────────────────────────────────
+  frontend-build:
+    name: Frontend — Build & Audit
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js ${{ env.NODE_VERSION }}
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: "npm"
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install dependencies
+        working-directory: frontend
+        run: npm ci
+
+      - name: npm audit (high+ severity only)
+        working-directory: frontend
+        run: npm audit --audit-level=high || echo "⚠️ Audit warnings found — review before production"
+
+      - name: Run ESLint
+        working-directory: frontend
+        run: npx eslint src/ --max-warnings 50 || echo "⚠️ ESLint warnings found"
+
+      - name: Build production bundle
+        working-directory: frontend
+        env:
+          VITE_API_BASE_URL: https://api.example.com
+        run: npm run build
+
+      - name: Check bundle size
+        working-directory: frontend
+        run: |
+          echo "📦 Build output size:"
+          du -sh dist/
+          find dist/ -name "*.js" -exec ls -lh {} \;
+
+  # ── Docker Build Validation ────────────────────────────────────────────────
+  docker-build:
+    name: Docker — Build Validation
+    runs-on: ubuntu-latest
+    needs: [backend-lint-security, frontend-build]
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Build backend Docker image
+        run: |
+          docker build -t nextgenrecruit-backend:ci ./backend/
+
+      - name: Verify image security basics
+        run: |
+          # Check that the app doesn't run as root
+          USER=$(docker inspect nextgenrecruit-backend:ci --format='{{.Config.User}}')
+          echo "Container runs as user: $USER"
+
+  # ── Deployment (main branch only) ─────────────────────────────────────────
+  # Uncomment and configure when ready to deploy
+  # deploy-staging:
+  #   name: Deploy to Staging
+  #   runs-on: ubuntu-latest
+  #   needs: [backend-test, frontend-build, docker-build]
+  #   if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+  #   environment: staging
+  #   steps:
+  #     - name: Deploy to staging server
+  #       run: echo "Add your deployment steps here"

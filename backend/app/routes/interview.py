@@ -1,0 +1,543 @@
+"""
+routes/interview.py
+-------------------
+Interview module:
+  POST /interview/schedule/{application_id}        — recruiter schedules interview + generates questions
+  POST /interview/result/{application_id}          — recruiter records final decision (selected/rejected)
+  GET  /interview/questions/{application_id}       — recruiter fetches per-candidate questions
+  GET  /interview/my-interview/{application_id}    — applicant views their scheduled interview
+  GET  /interview/applicant/{applicant_id}         — recruiter: all interviews for one applicant (job-filtered)
+"""
+
+import json
+import logging
+from fastapi import APIRouter, Depends, HTTPException
+from sqlalchemy.orm import Session
+from datetime import datetime
+
+logger = logging.getLogger(__name__)
+
+from app.database import get_db
+from app.models.user import User
+from app.models.recruiter import RecruiterProfile
+from app.models.job import Job
+from app.models.application import Application
+from app.models.applicant import ApplicantProfile
+from app.models.interview import Interview
+from app.models.result import ExamResult
+from app.models.exam import ExamSession
+from app.models.audit_log import AuditLog
+from app.schemas.interview_schema import (
+    InterviewScheduleRequest,
+    InterviewScheduleResponse,
+    InterviewResultRequest,
+    InterviewQuestionsResponse,
+    RecruiterDecisionRequest,
+)
+from app.services.interview_service import generate_meeting_link, generate_interview_questions
+from app.services.notification_service import create_notification
+from app.utils.security import get_current_user
+
+router = APIRouter(prefix="/interview", tags=["Interview"])
+
+
+# ── Helpers ───────────────────────────────────────────────────────────────────
+
+def _get_recruiter_profile(db: Session, current_user: User) -> RecruiterProfile:
+    """Get recruiter profile or raise 404."""
+    profile = db.query(RecruiterProfile).filter(
+        RecruiterProfile.user_id == current_user.user_id
+    ).first()
+    if not profile:
+        raise HTTPException(status_code=404, detail="Recruiter profile not found.")
+    return profile
+
+
+def _verify_application_ownership(
+    db: Session, application_id: int, recruiter_id: int
+) -> tuple[Application, Job]:
+    """
+    Ensure the application belongs to one of the recruiter's job postings.
+    Returns (application, job) on success.
+    """
+    application = db.query(Application).filter(
+        Application.application_id == application_id
+    ).first()
+    if not application:
+        raise HTTPException(status_code=404, detail="Application not found.")
+
+    job = db.query(Job).filter(
+        Job.job_id == application.job_id,
+        Job.recruiter_id == recruiter_id
+    ).first()
+    if not job:
+        raise HTTPException(
+            status_code=403,
+            detail="This application does not belong to your job posting."
+        )
+    return application, job
+
+
+# ── POST /interview/schedule/{application_id} ─────────────────────────────────
+
+@router.post("/schedule/{application_id}", response_model=InterviewScheduleResponse)
+def schedule_interview(
+    application_id: int,
+    payload: InterviewScheduleRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """
+    Recruiter schedules an interview for a shortlisted applicant.
+    - Generates Jitsi meeting link automatically
+    - Generates per-candidate, role-specific interview questions and stores them
+    - Sends notification to the applicant
+    """
+    if current_user.role != "recruiter":
+        raise HTTPException(status_code=403, detail="Only recruiters can schedule interviews.")
+
+    recruiter_profile = _get_recruiter_profile(db, current_user)
+    application, job = _verify_application_ownership(
+        db, application_id, recruiter_profile.recruiter_id
+    )
+
+    # ── Parse scheduled time ──────────────────────────────────────────────────
+    try:
+        scheduled_dt = datetime.strptime(payload.scheduled_time, "%Y-%m-%d %H:%M")
+    except ValueError:
+        raise HTTPException(
+            status_code=400,
+            detail="Invalid scheduled_time format. Use 'YYYY-MM-DD HH:MM' (e.g. '2026-04-10 14:30')."
+        )
+
+    # ── Prevent duplicate schedules ───────────────────────────────────────────
+    existing = db.query(Interview).filter(
+        Interview.application_id == application_id
+    ).first()
+    if existing:
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                f"Interview already scheduled for application {application_id}. "
+                f"Interview ID: {existing.interview_id}"
+            )
+        )
+
+    # ── Generate meeting link ─────────────────────────────────────────────────
+    meeting_link = generate_meeting_link(application_id)
+
+    # ── Generate per-candidate interview questions (unique per applicant) ────────
+    applicant_profile = db.query(ApplicantProfile).filter(
+        ApplicantProfile.applicant_id == application.applicant_id
+    ).first()
+
+    logger.info(
+        "[INTERVIEW-ROUTE] GENERATING QUESTIONS — application_id=%d | "
+        "applicant_id=%s | job_id=%d | recruiter_id=%d",
+        application_id,
+        application.applicant_id,
+        application.job_id,
+        recruiter_profile.recruiter_id,
+    )
+
+    questions_list = generate_interview_questions(
+        job, applicant_profile, application_id=application_id
+    )
+    questions_json = json.dumps(questions_list)
+
+    logger.info(
+        "[INTERVIEW-ROUTE] QUESTIONS READY — application_id=%d | count=%d",
+        application_id, len(questions_list),
+    )
+
+    # ── Create interview record ───────────────────────────────────────────────
+    interview = Interview(
+        application_id=application_id,
+        meeting_link=meeting_link,
+        scheduled_time=scheduled_dt,
+        status="scheduled",
+        interview_questions=questions_json,
+        notes=payload.notes,
+    )
+    db.add(interview)
+    db.commit()
+    db.refresh(interview)
+
+    # ── Update application recruiter_decision ─────────────────────────────────
+    if application.recruiter_decision != "interview":
+        application.recruiter_decision = "interview"
+        db.commit()
+
+    # ── Audit log ─────────────────────────────────────────────────────────────
+    audit = AuditLog(
+        application_id=application_id,
+        decision="interview_scheduled",
+        reason=f"Meeting: {meeting_link}, Time: {scheduled_dt}, Questions: {len(questions_list)}",
+        timestamp=datetime.utcnow(),
+    )
+    db.add(audit)
+    db.commit()
+
+    # ── Notify applicant ──────────────────────────────────────────────────────
+    if applicant_profile:
+        create_notification(
+            applicant_profile.user_id,
+            (
+                f"Your interview has been scheduled for {payload.scheduled_time}. "
+                f"Meeting Link: {meeting_link}. Please be prepared!"
+            ),
+            db
+        )
+
+    return InterviewScheduleResponse(
+        interview_id=interview.interview_id,
+        meeting_link=meeting_link,
+        scheduled_time=payload.scheduled_time,
+        questions_generated=len(questions_list),
+    )
+
+
+# ── POST /interview/result/{application_id} ───────────────────────────────────
+
+@router.post("/result/{application_id}")
+def submit_interview_result(
+    application_id: int,
+    payload: InterviewResultRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """
+    Recruiter records the final result after an interview.
+    Valid decisions: 'selected' or 'rejected'
+    """
+    if current_user.role != "recruiter":
+        raise HTTPException(status_code=403, detail="Only recruiters can submit interview results.")
+
+    valid_decisions = ["selected", "rejected"]
+    if payload.decision not in valid_decisions:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Invalid decision '{payload.decision}'. Must be one of: {valid_decisions}."
+        )
+
+    recruiter_profile = _get_recruiter_profile(db, current_user)
+
+    # FIX: application was never fetched in the original code — NameError bug fixed here
+    application, job = _verify_application_ownership(
+        db, application_id, recruiter_profile.recruiter_id
+    )
+
+    # ── Find interview record ─────────────────────────────────────────────────
+    interview = db.query(Interview).filter(
+        Interview.application_id == application_id
+    ).first()
+    if not interview:
+        raise HTTPException(
+            status_code=404,
+            detail="No interview found for this application. Schedule an interview first."
+        )
+
+    # ── Update interview record ───────────────────────────────────────────────
+    interview.status = "completed"
+    if payload.notes:
+        interview.notes = payload.notes
+    db.commit()
+
+    # ── Update ExamResult.interview_decision ──────────────────────────────────
+    exam_session = db.query(ExamSession).filter(
+        ExamSession.application_id == application_id
+    ).first()
+    if exam_session:
+        exam_result = db.query(ExamResult).filter(
+            ExamResult.exam_id == exam_session.exam_id
+        ).first()
+        if exam_result:
+            exam_result.interview_decision = payload.decision
+            db.commit()
+
+    # ── Audit log ─────────────────────────────────────────────────────────────
+    audit = AuditLog(
+        application_id=application_id,
+        decision=f"interview_{payload.decision}",
+        reason=f"Final interview decision: {payload.decision}.",
+        timestamp=datetime.utcnow(),
+    )
+    db.add(audit)
+    db.commit()
+
+    # ── Notify applicant ──────────────────────────────────────────────────────
+    applicant_profile = db.query(ApplicantProfile).filter(
+        ApplicantProfile.applicant_id == application.applicant_id
+    ).first()
+    if applicant_profile:
+        if payload.decision == "selected":
+            msg = (
+                "🎉 Congratulations! You have been SELECTED for the position. "
+                "HR will contact you with the offer details."
+            )
+        else:
+            msg = (
+                "Thank you for interviewing with us. "
+                "Unfortunately, we will not be moving forward with your application at this time. "
+                "We encourage you to apply to other positions."
+            )
+        create_notification(applicant_profile.user_id, msg, db)
+
+    return {
+        "success": True,
+        "message": f"Interview result '{payload.decision}' recorded for application {application_id}.",
+        "data": {
+            "application_id": application_id,
+            "decision": payload.decision,
+        }
+    }
+
+
+# ── GET /interview/questions/{application_id} [NEW] ───────────────────────────
+
+@router.get("/questions/{application_id}", response_model=InterviewQuestionsResponse)
+def get_interview_questions(
+    application_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """
+    [NEW] Recruiter fetches the per-candidate generated interview questions.
+    Each candidate gets a unique set tailored to the job's required_skills
+    and their own profile skills.
+    """
+    if current_user.role != "recruiter":
+        raise HTTPException(status_code=403, detail="Only recruiters can view interview questions.")
+
+    recruiter_profile = _get_recruiter_profile(db, current_user)
+    application, job = _verify_application_ownership(
+        db, application_id, recruiter_profile.recruiter_id
+    )
+
+    # ── Fetch interview record ────────────────────────────────────────────────
+    interview = db.query(Interview).filter(
+        Interview.application_id == application_id
+    ).first()
+    if not interview:
+        raise HTTPException(
+            status_code=404,
+            detail="No interview scheduled for this application. Schedule an interview first."
+        )
+
+    # ── Parse stored questions ────────────────────────────────────────────────
+    try:
+        questions = json.loads(interview.interview_questions) if interview.interview_questions else []
+    except (json.JSONDecodeError, TypeError):
+        questions = []
+
+    # ── Fetch applicant name ──────────────────────────────────────────────────
+    applicant_profile = db.query(ApplicantProfile).filter(
+        ApplicantProfile.applicant_id == application.applicant_id
+    ).first()
+
+    from app.models.user import User as UserModel
+    applicant_user = None
+    if applicant_profile:
+        applicant_user = db.query(UserModel).filter(
+            UserModel.user_id == applicant_profile.user_id
+        ).first()
+
+    applicant_name = applicant_user.name if applicant_user else "Unknown Applicant"
+
+    return InterviewQuestionsResponse(
+        interview_id=interview.interview_id,
+        application_id=application_id,
+        applicant_name=applicant_name,
+        job_title=job.title,
+        meeting_link=interview.meeting_link,
+        scheduled_time=str(interview.scheduled_time),
+        questions=questions,
+        notes=interview.notes,
+    )
+
+
+# ── GET /interview/my-interview/{application_id} [NEW] ────────────────────────
+
+@router.get("/my-interview/{application_id}")
+def get_my_interview(
+    application_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """
+    [NEW] Applicant views their scheduled interview details for a given application.
+    Returns meeting link, scheduled time, and interview status.
+    """
+    if current_user.role != "applicant":
+        raise HTTPException(status_code=403, detail="Only applicants can view their interviews.")
+
+    # Verify ownership
+    applicant_profile = db.query(ApplicantProfile).filter(
+        ApplicantProfile.user_id == current_user.user_id
+    ).first()
+
+    application = db.query(Application).filter(
+        Application.application_id == application_id
+    ).first()
+
+    if not application:
+        raise HTTPException(status_code=404, detail="Application not found.")
+
+    if not applicant_profile or applicant_profile.applicant_id != application.applicant_id:
+        raise HTTPException(
+            status_code=403,
+            detail="This application does not belong to your account."
+        )
+
+    interview = db.query(Interview).filter(
+        Interview.application_id == application_id
+    ).first()
+
+    if not interview:
+        raise HTTPException(
+            status_code=404,
+            detail="No interview has been scheduled for this application yet."
+        )
+
+    job = db.query(Job).filter(Job.job_id == application.job_id).first()
+
+    return {
+        "success": True,
+        "data": {
+            "interview_id": interview.interview_id,
+            "application_id": application_id,
+            "job_title": job.title if job else "Unknown",
+            "meeting_link": interview.meeting_link,
+            "scheduled_time": str(interview.scheduled_time),
+            "status": interview.status,
+        }
+    }
+
+
+# ── GET /interview/applicant/{applicant_id} [BUG 2 FIX] ────────────────────────────
+
+@router.get("/applicant/{applicant_id}")
+def get_interviews_for_applicant(
+    applicant_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """
+    [BUG 2 FIX] Recruiter fetches ALL scheduled interviews for a specific applicant.
+
+    STRICT FILTER: Only returns interviews for applications belonging to jobs
+    posted by THIS recruiter. Recruiters CANNOT see interviews from other
+    recruiters' job postings.
+
+    Route: GET /interview/applicant/{applicant_id}
+
+    Returns:
+        List of interview records, each containing:
+          - interview_id
+          - application_id
+          - job_id, job_title
+          - applicant_id, applicant_name
+          - meeting_link, scheduled_time, status
+          - questions (list of strings stored at schedule time)
+          - notes
+    """
+    if current_user.role != "recruiter":
+        raise HTTPException(status_code=403, detail="Only recruiters can view applicant interviews.")
+
+    recruiter_profile = _get_recruiter_profile(db, current_user)
+
+    logger.info(
+        "[INTERVIEW-ROUTE] FETCH INTERVIEWS — applicant_id=%d | "
+        "recruiter_id=%d | filtering by recruiter's jobs only",
+        applicant_id, recruiter_profile.recruiter_id,
+    )
+
+    # ── Fetch ALL applications for this applicant, then filter to recruiter's jobs ──
+    # This enforces: recruiter ONLY sees interviews for their own job postings
+    applications = db.query(Application).filter(
+        Application.applicant_id == applicant_id
+    ).all()
+
+    if not applications:
+        raise HTTPException(
+            status_code=404,
+            detail=f"No applications found for applicant_id={applicant_id}."
+        )
+
+    # Recruiter's job IDs — only consider applications for these
+    recruiter_job_ids = {
+        j.job_id for j in db.query(Job).filter(
+            Job.recruiter_id == recruiter_profile.recruiter_id
+        ).all()
+    }
+
+    logger.debug(
+        "[INTERVIEW-ROUTE] recruiter_id=%d owns job_ids=%s",
+        recruiter_profile.recruiter_id, list(recruiter_job_ids),
+    )
+
+    results = []
+    for app in applications:
+        if app.job_id not in recruiter_job_ids:
+            # This application is for a different recruiter's job — SKIP
+            logger.debug(
+                "[INTERVIEW-ROUTE] SKIPPING application_id=%d job_id=%d (not owned by recruiter_id=%d)",
+                app.application_id, app.job_id, recruiter_profile.recruiter_id,
+            )
+            continue
+
+        interview = db.query(Interview).filter(
+            Interview.application_id == app.application_id
+        ).first()
+
+        if not interview:
+            continue   # No interview scheduled for this application
+
+        job = db.query(Job).filter(Job.job_id == app.job_id).first()
+
+        # Parse stored questions (never re-generated)
+        try:
+            questions = json.loads(interview.interview_questions) if interview.interview_questions else []
+        except (json.JSONDecodeError, TypeError):
+            questions = []
+
+        results.append({
+            "interview_id":    interview.interview_id,
+            "application_id":  app.application_id,
+            "job_id":          app.job_id,
+            "job_title":       job.title if job else "Unknown",
+            "applicant_id":    applicant_id,
+            "meeting_link":    interview.meeting_link,
+            "scheduled_time":  str(interview.scheduled_time),
+            "status":          interview.status,
+            "questions":       questions,
+            "questions_count": len(questions),
+            "notes":           interview.notes,
+        })
+
+    logger.info(
+        "[INTERVIEW-ROUTE] RESULT — applicant_id=%d | recruiter_id=%d | "
+        "interviews_found=%d",
+        applicant_id, recruiter_profile.recruiter_id, len(results),
+    )
+
+    # Fetch applicant display name
+    ap_profile = db.query(ApplicantProfile).filter(
+        ApplicantProfile.applicant_id == applicant_id
+    ).first()
+    applicant_user = None
+    if ap_profile:
+        applicant_user = db.query(User).filter(
+            User.user_id == ap_profile.user_id
+        ).first()
+
+    return {
+        "success": True,
+        "data": {
+            "applicant_id":   applicant_id,
+            "applicant_name": applicant_user.name if applicant_user else "Unknown",
+            "recruiter_id":   recruiter_profile.recruiter_id,
+            "total_found":    len(results),
+            "interviews":     results,
+        }
+    }

@@ -1,0 +1,105 @@
+# ════════════════════════════════════════════════════════════════════════════
+# NextGenRecruit — .gitignore
+# ════════════════════════════════════════════════════════════════════════════
+
+# ── Environment / Secrets (NEVER commit these) ────────────────────────────────
+.env
+.env.local
+.env.staging
+.env.production
+backend/.env
+backend/.env.local
+frontend/.env*
+!frontend/.env.example
+
+# ── Python ────────────────────────────────────────────────────────────────────
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+build/
+develop-eggs/
+dist/
+downloads/
+eggs/
+.eggs/
+lib/
+lib64/
+parts/
+sdist/
+var/
+wheels/
+*.egg-info/
+.installed.cfg
+*.egg
+MANIFEST
+.pytest_cache/
+.coverage
+htmlcov/
+.tox/
+.nox/
+*.log
+
+# ── Virtual Environments ──────────────────────────────────────────────────────
+venv/
+.venv/
+env/
+ENV/
+
+# ── Node.js / Frontend ────────────────────────────────────────────────────────
+node_modules/
+frontend/dist/
+frontend/dist-ssr/
+*.local
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+
+# ── IDE / Editor ─────────────────────────────────────────────────────────────
+.vscode/
+.idea/
+*.suo
+*.ntvs*
+*.njsproj
+*.sln
+*.sw?
+
+# ── OS Files ──────────────────────────────────────────────────────────────────
+.DS_Store
+Thumbs.db
+Desktop.ini
+ehthumbs.db
+ehthumbs_vista.db
+
+# ── Storage (user uploads — mounted as Docker volume in production) ───────────
+backend/storage/
+storage/
+
+# ── Docker Volumes ────────────────────────────────────────────────────────────
+.docker/
+
+# ── Large Binaries (never commit installers) ──────────────────────────────────
+*.exe
+*.msi
+*.dmg
+*.deb
+*.rpm
+*.AppImage
+
+# ── Academic / Report Files ───────────────────────────────────────────────────
+*.docx
+*.doc
+*.pptx
+r3doc/
+r3samples/
+
+# ── Database Files ────────────────────────────────────────────────────────────
+*.db
+*.sqlite3
+*.sql.bak
+
+# ── Scratch / Temp Files ─────────────────────────────────────────────────────
+*.txt
+!README.txt
+!requirements.txt

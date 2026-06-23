@@ -1,0 +1,46 @@
+# ── Core Web Framework ─────────────────────────────────────────────────────
+fastapi
+uvicorn[standard]
+
+# ── Database ───────────────────────────────────────────────────────────────
+sqlalchemy
+pymysql
+
+# ── Auth / Security ────────────────────────────────────────────────────────
+python-jose[cryptography]
+passlib[bcrypt]
+python-multipart
+
+# ── Environment / Configuration ────────────────────────────────────────────
+python-dotenv                  # Load .env files for secret management
+
+# ── Rate Limiting ─────────────────────────────────────────────────────────
+slowapi                        # FastAPI rate limiting middleware
+
+# ── Async Task Queue (Behavioral Tracking) ─────────────────────────────────
+celery[redis]>=5.3.0
+redis>=5.0.0
+
+# ── ATS / ML ───────────────────────────────────────────────────────────────
+sentence-transformers>=2.7.0
+torch>=2.5.0
+numpy>=2.1.0
+scikit-learn>=1.3.0
+pdfplumber>=0.10.0
+
+# ── AI Interview Module ────────────────────────────────────────────────────
+faster-whisper>=1.0.0          # local Whisper STT (CPU-friendly, Windows-compatible)
+httpx>=0.27.0                  # sync/async HTTP client for local Ollama API
+aiofiles>=23.0.0               # async file I/O for audio uploads
+
+# ── Email ──────────────────────────────────────────────────────────────────
+# (add your email library here if used, e.g. aiosmtplib)
+
+# ── Security Scanning (dev/CI) ─────────────────────────────────────────────
+# safety                       # Check for known CVEs: safety check -r requirements.txt
+# bandit                       # Security linter: bandit -r app/
+
+# ── Testing (dev) ──────────────────────────────────────────────────────────
+# pytest
+# pytest-asyncio
+# httpx[test]
