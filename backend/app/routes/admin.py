@@ -7,9 +7,12 @@ from app.models.recruiter import RecruiterProfile
 from app.utils.security import get_current_user
 from app.models.job import Job
 from app.models.application import Application
-from app.models.result import ExamResult
 from app.models.interview import Interview
 from app.models.question_bank import QuestionBank
+from app.utils.application_status import (
+    load_latest_application_records,
+    resolve_application_outcome,
+)
 
 router = APIRouter(prefix="/admin", tags=["Admin"])
 
@@ -228,11 +231,21 @@ def get_admin_analytics(
     total_applicants = db.query(User).filter(User.role == "applicant").count()
     total_recruiters = db.query(User).filter(User.role == "recruiter").count()
     total_jobs = db.query(Job).count()
-    total_applications = db.query(Application).count()
+    applications = db.query(Application).all()
+    total_applications = len(applications)
     total_interviews = db.query(Interview).count()
-    total_selected = db.query(ExamResult).filter(
-        ExamResult.interview_decision == "selected"
-    ).count()
+
+    sessions_by_app, results_by_exam, latest_interviews_by_app = (
+        load_latest_application_records(db, [a.application_id for a in applications])
+    )
+    total_selected = 0
+    for application in applications:
+        session = sessions_by_app.get(application.application_id)
+        exam_result = results_by_exam.get(session.exam_id) if session else None
+        latest_interview = latest_interviews_by_app.get(application.application_id)
+        outcome = resolve_application_outcome(application, exam_result, latest_interview)
+        if outcome.final_outcome == "selected":
+            total_selected += 1
 
     return {
         "success": True,

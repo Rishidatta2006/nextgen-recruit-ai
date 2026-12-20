@@ -1326,10 +1326,67 @@ def recruiter_session_decision(
     ).first()
     if not job:
         raise HTTPException(status_code=403, detail="Session does not belong to your job posting.")
-    session.recruiter_decision = decision
-    application.recruiter_decision = decision
-    application.status = "selected" if decision == "selected" else "rejected"
-    db.commit()
+    from app.utils.application_status import (
+        has_recorded_final_decision,
+        load_latest_application_records,
+        lock_application_for_update,
+        normalize_final_decision,
+    )
+
+    # Canonical lock order: Application -> ExamSession/ExamResult -> Interview -> AIInterviewSession
+    locked_app = lock_application_for_update(db, application.application_id)
+    if not locked_app:
+        db.rollback()
+        raise HTTPException(status_code=404, detail="Application not found.")
+
+    sessions_by_app, results_by_exam, latest_interviews_by_app = (
+        load_latest_application_records(db, [locked_app.application_id], for_update=True)
+    )
+    exam_session = sessions_by_app.get(locked_app.application_id)
+    exam_result = results_by_exam.get(exam_session.exam_id) if exam_session else None
+    latest_interview = latest_interviews_by_app.get(locked_app.application_id)
+
+    locked_session = (
+        db.query(AIInterviewSession)
+        .filter(AIInterviewSession.session_id == session_id)
+        .with_for_update()
+        .populate_existing()
+        .first()
+    )
+    if not locked_session:
+        db.rollback()
+        raise HTTPException(status_code=404, detail="Session not found.")
+
+    if (
+        normalize_final_decision(locked_session.recruiter_decision) is not None
+        or has_recorded_final_decision(locked_app, exam_result, latest_interview)
+    ):
+        db.rollback()
+        raise HTTPException(
+            status_code=409,
+            detail="A final decision has already been recorded for this application or interview session.",
+        )
+
+    locked_session.recruiter_decision = decision
+    locked_app.recruiter_decision = decision
+
+    # Sync existing authoritative records atomically without creating fake rows
+    if exam_result:
+        exam_result.interview_decision = decision
+
+    if (
+        latest_interview
+        and latest_interview.status != "cancelled"
+        and normalize_final_decision(latest_interview.decision) is None
+    ):
+        latest_interview.decision = decision
+
+    try:
+        db.commit()
+    except Exception:
+        db.rollback()
+        logger.error("[AI-INTERVIEW] Failed to commit recruiter decision for session=%d", session_id)
+        raise HTTPException(status_code=500, detail="Failed to record recruiter decision.")
     logger.info("[AI-INTERVIEW] Decision -- session=%d decision=%s recruiter=%d",
                 session_id, decision, current_user.user_id)
     return {
@@ -1500,7 +1557,7 @@ def rerun_decision_engine(
         )
     except Exception as exc:
         logger.error("[AI-INTERVIEW] Decision Engine re-run failed: %s", exc, exc_info=True)
-        raise HTTPException(status_code=500, detail=f"Decision Engine failed: {exc}")
+        raise HTTPException(status_code=500, detail="Decision Engine failed. Please try again later.")
     session.performance_score       = de_result["performance_score"]
     session.trust_score             = de_result["trust_score"]
     session.suspicious_percentage   = de_result["suspicious_percentage"]

@@ -10,6 +10,7 @@ pymysql
 python-jose[cryptography]
 passlib[bcrypt]
 python-multipart
+email-validator>=2.1,<3
 
 # ── Environment / Configuration ────────────────────────────────────────────
 python-dotenv                  # Load .env files for secret management

@@ -12,6 +12,7 @@ POST /exam/{exam_id}/next            — advance to next coding question (or sig
 """
 
 import logging
+import os
 from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy.orm import Session
 from sqlalchemy.sql import func
@@ -212,9 +213,11 @@ async def submit_exam_code(
 
     status_val = session.status.value if hasattr(session.status, "value") else str(session.status)
     if status_val == "blocked":
+        support_email = os.getenv("SUPPORT_EMAIL", "").strip()
+        contact = f"Contact {support_email}" if support_email else "Contact platform support"
         raise HTTPException(
             status_code=403,
-            detail="Exam blocked due to excessive violations. Contact rd2910@srmist.edu.in"
+            detail=f"Exam blocked due to excessive violations. {contact}"
         )
 
     # Prevent duplicate submission for same exam + question

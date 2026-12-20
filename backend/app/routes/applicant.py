@@ -1,5 +1,6 @@
 from fastapi import APIRouter, Depends, HTTPException, BackgroundTasks, UploadFile, File, Query
 import json
+import logging
 import os
 import shutil
 from typing import Optional
@@ -15,9 +16,15 @@ from app.models.result import ExamResult
 from app.models.interview import Interview
 from app.models.recruiter import RecruiterProfile
 from app.schemas.applicant_schema import ApplicantProfileCreate, ApplicantProfileUpdate
+from app.utils.application_status import (
+    load_latest_application_records,
+    resolve_application_outcome,
+)
 from app.utils.security import get_current_user
-from app.services.ats_service import run_ats_from_resume
+from app.services.ats_service import run_ats_for_application
 from app.config.ats_config import RESUME_STORAGE_DIR
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/applicant", tags=["Applicant"])
 
@@ -27,7 +34,7 @@ def get_applicant_dashboard(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user)
 ):
-    """Return applicant dashboard stats and chart data."""
+    """Return accurate, deduplicated applicant dashboard stats and chart data."""
     if current_user.role != "applicant":
         raise HTTPException(status_code=403, detail="Only applicants allowed")
 
@@ -35,7 +42,6 @@ def get_applicant_dashboard(
         ApplicantProfile.user_id == current_user.user_id
     ).first()
 
-    # Count available jobs
     available_jobs = db.query(Job).filter(Job.status == 1).count()
 
     if not applicant_profile:
@@ -44,6 +50,8 @@ def get_applicant_dashboard(
             "data": {
                 "available_jobs": available_jobs,
                 "applications_submitted": 0,
+                "shortlisted": 0,
+                "interviews_scheduled": 0,
                 "selected": 0,
                 "rejected": 0,
                 "application_status_chart": [],
@@ -57,31 +65,52 @@ def get_applicant_dashboard(
 
     selected = 0
     rejected = 0
+    shortlisted = 0
+    interviews_scheduled = 0
+    status_counts: dict[str, int] = {}
     exam_scores = []
 
-    for app in applications:
-        exam_session = db.query(ExamSession).filter(
-            ExamSession.application_id == app.application_id
-        ).first()
-        if exam_session:
-            exam_result = db.query(ExamResult).filter(
-                ExamResult.exam_id == exam_session.exam_id
-            ).first()
-            if exam_result:
-                exam_scores.append(exam_result.percentage or 0)
-                if exam_result.interview_decision == "selected":
-                    selected += 1
-                elif exam_result.interview_decision == "rejected":
-                    rejected += 1
+    sessions_by_app, results_by_exam, latest_interviews_by_app = load_latest_application_records(
+        db, [app.application_id for app in applications]
+    )
 
+    for app in applications:
+        exam_session = sessions_by_app.get(app.application_id)
+        exam_result = results_by_exam.get(exam_session.exam_id) if exam_session else None
+        if exam_result:
+            exam_scores.append(exam_result.percentage or 0)
+
+        latest_interview = latest_interviews_by_app.get(app.application_id)
+        outcome = resolve_application_outcome(app, exam_result, latest_interview)
+
+        status_counts[outcome.status_label] = status_counts.get(outcome.status_label, 0) + 1
+
+        if outcome.final_outcome == "selected":
+            selected += 1
+        elif outcome.final_outcome == "rejected" or app.eligibility_status == 2:
+            rejected += 1
+
+        if outcome.is_shortlisted:
+            shortlisted += 1
+
+        if outcome.interview_scheduled:
+            interviews_scheduled += 1
+
+    status_chart = [
+        {"status": label, "count": count}
+        for label, count in status_counts.items()
+    ]
 
     return {
         "success": True,
         "data": {
             "available_jobs": available_jobs,
-            "applications_submitted": len(applications) if len(applications) > 0 else 1,
+            "applications_submitted": len(applications),
+            "shortlisted": shortlisted,
+            "interviews_scheduled": interviews_scheduled,
             "selected": selected,
             "rejected": rejected,
+            "application_status_chart": status_chart,
             "exam_scores_chart": exam_scores
         }
     }
@@ -217,8 +246,9 @@ async def upload_resume(
     try:
         with open(save_path, "wb") as buffer:
             buffer.write(content)
-    except Exception as exc:
-        raise HTTPException(status_code=500, detail=f"Failed to save resume: {exc}")
+    except OSError as exc:
+        logger.error("Failed to save resume for applicant_id=%s: %s", applicant_profile.applicant_id, type(exc).__name__)
+        raise HTTPException(status_code=500, detail="Failed to save resume.")
 
     applicant_profile.resume_path = save_path
     db.commit()
@@ -277,11 +307,10 @@ def apply_for_job(
     db.refresh(new_application)
 
     background_tasks.add_task(
-        run_ats_from_resume,
+        run_ats_for_application,
         new_application.application_id,
-        applicant_profile,
-        job,
-        db
+        applicant_profile.applicant_id,
+        job.job_id,
     )
 
     return {
@@ -311,6 +340,10 @@ def get_my_applications(
         Application.applicant_id == applicant_profile.applicant_id
     ).all()
 
+    sessions_by_app, results_by_exam, latest_interviews_by_app = load_latest_application_records(
+        db, [app.application_id for app in applications]
+    )
+
     result_list = []
     for app in applications:
         job = db.query(Job).filter(Job.job_id == app.job_id).first()
@@ -325,34 +358,15 @@ def get_my_applications(
             if recruiter:
                 company = recruiter.company_name
 
-        # Map eligibility_status int to string label
-        status_map = {0: "Pending", 1: "ATS Passed", 2: "Rejected"}
-        status_str = status_map.get(app.eligibility_status, "Pending")
+        exam_session = sessions_by_app.get(app.application_id)
+        exam_result = results_by_exam.get(exam_session.exam_id) if exam_session else None
+        exam_percentage = exam_result.percentage if exam_result else None
 
-        exam_score = None
-        exam_percentage = None
-        shortlisted = False
-        interview_decision = None
-
-        exam_session = db.query(ExamSession).filter(
-            ExamSession.application_id == app.application_id
-        ).first()
-
-        if exam_session:
-            exam_result = db.query(ExamResult).filter(
-                ExamResult.exam_id == exam_session.exam_id
-            ).first()
-            if exam_result:
-                exam_score = exam_result.score
-                exam_percentage = exam_result.percentage
-                shortlisted = exam_result.shortlisted
-                interview_decision = exam_result.interview_decision
-                if shortlisted:
-                    status_str = "Shortlisted"
-                if interview_decision == "selected":
-                    status_str = "Selected"
-                elif interview_decision == "rejected":
-                    status_str = "Rejected"
+        latest_interview = latest_interviews_by_app.get(app.application_id)
+        outcome = resolve_application_outcome(app, exam_result, latest_interview)
+        final_outcome = outcome.final_outcome
+        status_str = outcome.status_label
+        shortlisted = outcome.is_shortlisted
 
         rejection_reason = None
         rejection_explanation = None
@@ -369,7 +383,7 @@ def get_my_applications(
         if not rejection_reason:
             if status_str == "Rejected" and app.eligibility_status == 2:
                 rejection_reason = "Your profile did not meet the ATS screening threshold. View full feedback for details."
-            elif interview_decision == "rejected":
+            elif final_outcome == "rejected":
                 rejection_reason = "Rejected after interview evaluation. View full feedback for details."
 
         result_list.append({

@@ -25,6 +25,12 @@ from app.models.audit_log import AuditLog
 from app.models.interview import Interview
 from app.schemas.recruiter_schema import RecruiterProfileCreate, RecruiterProfileUpdate
 from app.schemas.interview_schema import RecruiterDecisionRequest
+from app.utils.application_status import (
+    has_recorded_final_decision,
+    load_latest_application_records,
+    lock_application_for_update,
+    resolve_application_outcome,
+)
 from app.utils.security import get_current_user
 from app.config.ats_config import ATS_SCORE_THRESHOLD, EXAM_PASS_THRESHOLD, SHORTLIST_ATS_THRESHOLD, SHORTLIST_EXAM_THRESHOLD
 
@@ -241,6 +247,10 @@ def get_applicants_for_job(
         Application.job_id == job_id
     ).all()
 
+    sessions_by_app, results_by_exam, latest_interviews_by_app = load_latest_application_records(
+        db, [app.application_id for app in all_applications]
+    )
+
     result_list = []
 
     for app in all_applications:
@@ -250,40 +260,30 @@ def get_applicants_for_job(
             and app.ats_score >= ATS_SCORE_THRESHOLD
         )
 
-        exam_session = db.query(ExamSession).filter(
-            ExamSession.application_id == app.application_id
-        ).first()
+        exam_session = sessions_by_app.get(app.application_id)
+        exam_result = results_by_exam.get(exam_session.exam_id) if exam_session else None
 
-        exam_score = None
-        exam_percentage = None
-        exam_passed = False
-        shortlisted = False
-        interview_decision = None
+        exam_score = exam_result.score if exam_result else None
+        exam_percentage = exam_result.percentage if exam_result else None
+        exam_passed = (exam_result.status == "pass") if exam_result else False
+        interview_decision = exam_result.interview_decision if exam_result else None
+        coding_sub = None
 
         if exam_session:
-            exam_result = db.query(ExamResult).filter(
-                ExamResult.exam_id == exam_session.exam_id
-            ).first()
-            if exam_result:
-                exam_score = exam_result.score
-                exam_percentage = exam_result.percentage
-                exam_passed = (exam_result.status == "pass")
-                shortlisted = exam_result.shortlisted
-                interview_decision = exam_result.interview_decision
-            
             coding_sub = db.query(CodingSubmission).filter(
                 CodingSubmission.exam_id == exam_session.exam_id
             ).first()
 
-        interview = db.query(Interview).filter(
-            Interview.application_id == app.application_id
-        ).first()
-        interview_scheduled = interview is not None
+        interview = latest_interviews_by_app.get(app.application_id)
+        outcome = resolve_application_outcome(app, exam_result, interview)
+        shortlisted = outcome.is_shortlisted
+        interview_scheduled = outcome.interview_scheduled
+        effective_decision = outcome.final_outcome
 
         # ── Determine pipeline stage label ────────────────────────────────────
-        if interview_decision == "selected":
+        if effective_decision == "selected":
             pipeline_stage = "selected"
-        elif interview_decision == "rejected":
+        elif effective_decision == "rejected":
             pipeline_stage = "interview_rejected"
         elif interview_scheduled:
             pipeline_stage = "interview_scheduled"
@@ -429,8 +429,36 @@ def recruiter_decision(
             detail="This application does not belong to your job posting."
         )
 
-    application.recruiter_decision = payload.decision
-    db.commit()
+    locked_app = lock_application_for_update(db, application_id)
+    if not locked_app:
+        db.rollback()
+        raise HTTPException(status_code=404, detail="Application not found.")
+
+    sessions_by_app, results_by_exam, latest_interviews_by_app = (
+        load_latest_application_records(db, [application_id], for_update=True)
+    )
+    exam_session = sessions_by_app.get(application_id)
+    exam_result = results_by_exam.get(exam_session.exam_id) if exam_session else None
+    latest_interview = latest_interviews_by_app.get(application_id)
+
+    if has_recorded_final_decision(locked_app, exam_result, latest_interview):
+        db.rollback()
+        raise HTTPException(
+            status_code=409,
+            detail="A final decision has already been recorded for this application."
+        )
+    if (
+        payload.decision == "interview"
+        and latest_interview is not None
+        and latest_interview.status == "completed"
+    ):
+        db.rollback()
+        raise HTTPException(
+            status_code=409,
+            detail="Cannot reopen a completed interview."
+        )
+
+    locked_app.recruiter_decision = payload.decision
 
     audit = AuditLog(
         application_id=application_id,
@@ -439,7 +467,12 @@ def recruiter_decision(
         timestamp=datetime.utcnow(),
     )
     db.add(audit)
-    db.commit()
+
+    try:
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise HTTPException(status_code=500, detail="Failed to record recruiter decision.")
 
     return {
         "success": True,
@@ -480,18 +513,75 @@ def schedule_interview_explicit(
         try:
             # Fallback for ISO format or full string if frontend sends JS Date
             scheduled_dt = datetime.fromisoformat(payload.scheduled_time.replace("Z", "+00:00"))
-        except:
+        except (ValueError, TypeError):
             raise HTTPException(status_code=400, detail="Invalid time format.")
 
-    existing = db.query(Interview).filter(Interview.application_id == payload.application_id).first()
+    # Fast pre-check before question generation (no lock held)
+    pre_sessions, pre_results, pre_interviews = load_latest_application_records(db, [payload.application_id])
+    pre_session = pre_sessions.get(payload.application_id)
+    pre_result = pre_results.get(pre_session.exam_id) if pre_session else None
+    pre_latest_iv = pre_interviews.get(payload.application_id)
+
+    if has_recorded_final_decision(application, pre_result, pre_latest_iv):
+        raise HTTPException(
+            status_code=409,
+            detail="Cannot schedule an interview for an application with a final decision.",
+        )
+    if pre_latest_iv is not None and pre_latest_iv.status == "completed":
+        raise HTTPException(status_code=409, detail="Cannot reopen a completed interview.")
+
+    existing = (
+        db.query(Interview)
+        .filter(
+            Interview.application_id == payload.application_id,
+            Interview.status == "scheduled",
+        )
+        .first()
+    )
     if existing:
         raise HTTPException(status_code=409, detail="Interview already scheduled.")
 
     meeting_link = generate_meeting_link(payload.application_id)
-    
+
     applicant_profile = db.query(ApplicantProfile).filter(ApplicantProfile.applicant_id == application.applicant_id).first()
     questions_list = generate_interview_questions(job, applicant_profile, application_id=payload.application_id)
     questions_json = json.dumps(questions_list)
+
+    # Acquire canonical row locks and re-verify before atomic write
+    locked_app = lock_application_for_update(db, payload.application_id)
+    if not locked_app:
+        db.rollback()
+        raise HTTPException(status_code=404, detail="Application not found.")
+
+    sessions_by_app, results_by_exam, latest_interviews_by_app = (
+        load_latest_application_records(db, [payload.application_id], for_update=True)
+    )
+    exam_session = sessions_by_app.get(payload.application_id)
+    exam_result = results_by_exam.get(exam_session.exam_id) if exam_session else None
+    latest_iv = latest_interviews_by_app.get(payload.application_id)
+
+    if has_recorded_final_decision(locked_app, exam_result, latest_iv):
+        db.rollback()
+        raise HTTPException(
+            status_code=409,
+            detail="Cannot schedule an interview for an application with a final decision.",
+        )
+    if latest_iv is not None and latest_iv.status == "completed":
+        db.rollback()
+        raise HTTPException(status_code=409, detail="Cannot reopen a completed interview.")
+
+    existing_locked = (
+        db.query(Interview)
+        .filter(
+            Interview.application_id == payload.application_id,
+            Interview.status == "scheduled",
+        )
+        .with_for_update()
+        .first()
+    )
+    if existing_locked:
+        db.rollback()
+        raise HTTPException(status_code=409, detail="Interview already scheduled.")
 
     interview = Interview(
         application_id=payload.application_id,
@@ -503,11 +593,13 @@ def schedule_interview_explicit(
         notes=payload.notes,
     )
     db.add(interview)
-    
-    application.status = "interview_scheduled"
-    application.recruiter_decision = "interview"
-    
-    db.commit()
+    locked_app.recruiter_decision = "interview"
+
+    try:
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise HTTPException(status_code=500, detail="Failed to schedule interview.")
     db.refresh(interview)
 
     if applicant_profile:
@@ -586,7 +678,15 @@ def submit_interview_result_explicit(
     if current_user.role != "recruiter":
         raise HTTPException(status_code=403, detail="Only recruiters allowed.")
 
+    if payload.decision not in ("selected", "rejected"):
+        raise HTTPException(
+            status_code=400,
+            detail="Invalid decision. Must be 'selected' or 'rejected'.",
+        )
+
     recruiter_profile = db.query(RecruiterProfile).filter(RecruiterProfile.user_id == current_user.user_id).first()
+    if not recruiter_profile:
+        raise HTTPException(status_code=404, detail="Recruiter profile not found.")
     
     application = db.query(Application).filter(Application.application_id == payload.application_id).first()
     if not application:
@@ -596,25 +696,53 @@ def submit_interview_result_explicit(
     if not job:
         raise HTTPException(status_code=403, detail="Application not owned by recruiter.")
 
-    interview = db.query(Interview).filter(Interview.application_id == payload.application_id).first()
+    locked_app = lock_application_for_update(db, payload.application_id)
+    if not locked_app:
+        db.rollback()
+        raise HTTPException(status_code=404, detail="Application not found.")
+
+    sessions_by_app, results_by_exam, latest_interviews_by_app = (
+        load_latest_application_records(db, [payload.application_id], for_update=True)
+    )
+    interview = latest_interviews_by_app.get(payload.application_id)
     if not interview:
+        db.rollback()
         raise HTTPException(status_code=404, detail="Interview not found.")
+    if interview.status == "cancelled":
+        db.rollback()
+        raise HTTPException(
+            status_code=409,
+            detail="Cannot record a result for a cancelled interview.",
+        )
+
+    exam_session = sessions_by_app.get(payload.application_id)
+    exam_result = results_by_exam.get(exam_session.exam_id) if exam_session else None
+
+    if (
+        interview.status == "completed"
+        or has_recorded_final_decision(locked_app, exam_result, interview)
+    ):
+        db.rollback()
+        raise HTTPException(
+            status_code=409,
+            detail="A final decision has already been recorded for this application or interview.",
+        )
 
     interview.decision = payload.decision
     interview.status = "completed"
     if payload.feedback:
         interview.feedback = payload.feedback
 
-    application.status = "selected" if payload.decision == "selected" else "rejected"
-    application.recruiter_decision = "selected" if payload.decision == "selected" else "rejected"
-    
-    exam_session = db.query(ExamSession).filter(ExamSession.application_id == payload.application_id).first()
-    if exam_session:
-        exam_result = db.query(ExamResult).filter(ExamResult.exam_id == exam_session.exam_id).first()
-        if exam_result:
-            exam_result.interview_decision = payload.decision
+    locked_app.recruiter_decision = payload.decision
 
-    db.commit()
+    if exam_result:
+        exam_result.interview_decision = payload.decision
+
+    try:
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise HTTPException(status_code=500, detail="Failed to save interview result.")
 
     applicant_profile = db.query(ApplicantProfile).filter(ApplicantProfile.applicant_id == application.applicant_id).first()
     if applicant_profile:
@@ -644,11 +772,15 @@ def reschedule_interview_explicit(
         raise HTTPException(status_code=403, detail="Only recruiters allowed.")
 
     recruiter_profile = db.query(RecruiterProfile).filter(RecruiterProfile.user_id == current_user.user_id).first()
-    
+    if not recruiter_profile:
+        raise HTTPException(status_code=404, detail="Recruiter profile not found.")
+
     application = db.query(Application).filter(Application.application_id == payload.application_id).first()
-    job = db.query(Job).filter(Job.job_id == application.job_id, Job.recruiter_id == recruiter_profile.recruiter_id).first() if application else None
-    
-    if not application or not job:
+    if not application:
+        raise HTTPException(status_code=404, detail="Application not found.")
+
+    job = db.query(Job).filter(Job.job_id == application.job_id, Job.recruiter_id == recruiter_profile.recruiter_id).first()
+    if not job:
         raise HTTPException(status_code=403, detail="Not authorized.")
 
     try:
@@ -656,15 +788,43 @@ def reschedule_interview_explicit(
     except ValueError:
         try:
             scheduled_dt = datetime.fromisoformat(payload.scheduled_time.replace("Z", "+00:00"))
-        except:
+        except (ValueError, TypeError):
             raise HTTPException(status_code=400, detail="Invalid time format.")
 
-    interview = db.query(Interview).filter(Interview.application_id == payload.application_id).first()
+    locked_app = lock_application_for_update(db, payload.application_id)
+    if not locked_app:
+        db.rollback()
+        raise HTTPException(status_code=404, detail="Application not found.")
+
+    sessions_by_app, results_by_exam, latest_interviews_by_app = (
+        load_latest_application_records(db, [payload.application_id], for_update=True)
+    )
+    interview = latest_interviews_by_app.get(payload.application_id)
     if not interview:
+        db.rollback()
         raise HTTPException(status_code=404, detail="Interview not found.")
+    if interview.status in ("cancelled", "completed"):
+        db.rollback()
+        raise HTTPException(
+            status_code=409,
+            detail=f"Cannot reschedule an interview with status '{interview.status}'.",
+        )
+
+    exam_session = sessions_by_app.get(payload.application_id)
+    exam_result = results_by_exam.get(exam_session.exam_id) if exam_session else None
+    if has_recorded_final_decision(locked_app, exam_result, interview):
+        db.rollback()
+        raise HTTPException(
+            status_code=409,
+            detail="Cannot reschedule an interview after a final decision has been recorded.",
+        )
 
     interview.scheduled_time = scheduled_dt
-    db.commit()
+    try:
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise HTTPException(status_code=500, detail="Failed to reschedule interview.")
 
     applicant_profile = db.query(ApplicantProfile).filter(ApplicantProfile.applicant_id == application.applicant_id).first()
     if applicant_profile:

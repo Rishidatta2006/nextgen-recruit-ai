@@ -11,11 +11,17 @@ Exam module:
 
 import json
 import logging
+import os
 from datetime import datetime
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
 
 logger = logging.getLogger(__name__)
+
+
+def _support_contact_message() -> str:
+    support_email = os.getenv("SUPPORT_EMAIL", "").strip()
+    return f"Contact {support_email}" if support_email else "Contact platform support"
 
 from app.database import get_db
 from app.exam_database import get_exam_db
@@ -350,27 +356,46 @@ def get_exam_session(
 
 # ── UTILITIES ─────────────────────────────────────────────────────────────────
 
-def check_violation_limit(exam_id: int, user_id: int, db: Session) -> bool:
-    """Checks if an exam has hit 5 violations. If so, blocks the exam. Returns True if blocked."""
+def check_violation_limit(
+    exam_id: int,
+    user_id: int,
+    db: Session,
+    commit: bool = True,
+    notify: bool = True,
+) -> bool:
+    """Checks if an exam has hit 5 violations. If so, conditionally blocks the exam."""
     violation_count = db.query(ExamLog).filter(
         ExamLog.exam_id == exam_id,
         ExamLog.violation_flag == True
     ).count()
 
     if violation_count >= 5:
-        session_obj = db.query(ExamSession).filter(ExamSession.exam_id == exam_id).first()
-        if session_obj and session_obj.status != ExamStatus.blocked:
-            session_obj.status = ExamStatus.blocked
-            db.commit()
-            
-            from app.models.notification import Notification
-            new_notif = Notification(
-                user_id=user_id,
-                message="Your exam has been blocked due to excessive violations. Contact rd2910@srmist.edu.in"
+        updated = (
+            db.query(ExamSession)
+            .filter(
+                ExamSession.exam_id == exam_id,
+                ExamSession.status == ExamStatus.in_progress,
             )
-            db.add(new_notif)
+            .update({"status": ExamStatus.blocked}, synchronize_session=False)
+        )
+        if updated != 1:
+            return False
+
+        if commit:
             db.commit()
-            return True
+
+        if notify and commit:
+            try:
+                from app.models.notification import Notification
+                new_notif = Notification(
+                    user_id=user_id,
+                    message=f"Your exam has been blocked due to excessive violations. {_support_contact_message()}"
+                )
+                db.add(new_notif)
+                db.commit()
+            except Exception:
+                db.rollback()
+        return True
     return False
 
 
@@ -395,6 +420,26 @@ def log_exam_event(
         log_time = datetime.fromisoformat(payload.timestamp.replace("Z", "+00:00"))
     except ValueError:
         raise HTTPException(status_code=400, detail="Invalid timestamp format. Use ISO 8601.")
+
+    # Serialize status check, log insert, and optional block transition on ExamSession.
+    # Note: MySQL InnoDB enforces FOR UPDATE; SQLite ignores it.
+    session_obj = (
+        db.query(ExamSession)
+        .filter(ExamSession.exam_id == payload.exam_session_id)
+        .with_for_update()
+        .populate_existing()
+        .first()
+    )
+    if not session_obj:
+        raise HTTPException(status_code=404, detail="Exam session not found.")
+
+    status_val = session_obj.status.value if hasattr(session_obj.status, "value") else str(session_obj.status)
+    if status_val != "in_progress":
+        db.rollback()
+        raise HTTPException(
+            status_code=409,
+            detail=f"Cannot record exam events for a closed assessment (status='{status_val}').",
+        )
 
     # Determine if it is a critical violation
     critical_events = {
@@ -438,11 +483,42 @@ def log_exam_event(
         context="exam",
     )
     db.add(new_log)
-    db.commit()
 
     is_blocked = False
-    if is_violation:
-        is_blocked = check_violation_limit(payload.exam_session_id, current_user.user_id, db)
+    if is_violation and new_warning_count >= 5:
+        updated = (
+            db.query(ExamSession)
+            .filter(
+                ExamSession.exam_id == payload.exam_session_id,
+                ExamSession.status == ExamStatus.in_progress,
+            )
+            .update({"status": ExamStatus.blocked}, synchronize_session=False)
+        )
+        if updated != 1:
+            db.rollback()
+            raise HTTPException(
+                status_code=409,
+                detail="Cannot record exam events because the assessment was finalized concurrently.",
+            )
+        is_blocked = True
+
+    try:
+        db.commit()
+    except Exception:
+        db.rollback()
+        logger.error("[EXAM-ROUTE] Failed to commit exam event for exam_id=%d", payload.exam_session_id)
+        raise HTTPException(status_code=500, detail="Failed to record exam event.")
+
+    if is_blocked:
+        try:
+            from app.models.notification import Notification
+            db.add(Notification(
+                user_id=current_user.user_id,
+                message=f"Your exam has been blocked due to excessive violations. {_support_contact_message()}",
+            ))
+            db.commit()
+        except Exception:
+            db.rollback()
 
     return {
         "message":        "Event logged successfully",
@@ -524,40 +600,42 @@ def submit_exam(
     if current_user.role != "applicant":
         raise HTTPException(status_code=403, detail="Only applicants can submit exams.")
 
-    # ── Fetch exam session ────────────────────────────────────────────────────
-    exam_session = db.query(ExamSession).filter(
-        ExamSession.exam_id == exam_id
-    ).first()
+    # ── Verify existence & ownership before revealing session status ──────────
+    _, application, _ = verify_applicant_owns_exam(exam_id, current_user, db)
 
+    # ── Lock and reload ExamSession for atomic finalization ───────────────────
+    exam_session = (
+        db.query(ExamSession)
+        .filter(ExamSession.exam_id == exam_id)
+        .with_for_update()
+        .populate_existing()
+        .first()
+    )
     if not exam_session:
+        db.rollback()
         raise HTTPException(status_code=404, detail="Exam session not found.")
 
-    # ── Guard: status must be in_progress ────────────────────────────────────
     status_val = exam_session.status.value if hasattr(exam_session.status, "value") else str(exam_session.status)
     if status_val == "blocked":
+        db.rollback()
         raise HTTPException(
             status_code=403,
-            detail="Exam blocked due to excessive violations. Contact rd2910@srmist.edu.in"
+            detail=f"Exam blocked due to excessive violations. {_support_contact_message()}"
         )
     elif status_val != "in_progress":
+        db.rollback()
         raise HTTPException(
             status_code=400,
             detail=f"Exam is already '{status_val}'. Cannot re-submit a completed exam."
         )
 
-    # ── Verify ownership ──────────────────────────────────────────────────────
-    application = db.query(Application).filter(
-        Application.application_id == exam_session.application_id
-    ).first()
-
-    from app.models.applicant import ApplicantProfile
-    applicant_profile = db.query(ApplicantProfile).filter(
-        ApplicantProfile.user_id == current_user.user_id
-    ).first()
-
-    if not applicant_profile or not application or \
-            applicant_profile.applicant_id != application.applicant_id:
-        raise HTTPException(status_code=403, detail="You cannot submit this exam.")
+    existing_result = db.query(ExamResult).filter(ExamResult.exam_id == exam_id).first()
+    if existing_result:
+        db.rollback()
+        raise HTTPException(
+            status_code=409,
+            detail="Exam result has already been recorded for this session."
+        )
 
     # ── Fetch assigned questions ──────────────────────────────────────────────
     exam_questions = db.query(ExamQuestion).filter(
@@ -565,6 +643,7 @@ def submit_exam(
     ).all()
 
     if not exam_questions:
+        db.rollback()
         raise HTTPException(status_code=404, detail="No questions found for this exam.")
 
     # ── Build answer lookup: question_id → submitted answer ──────────────────
@@ -577,19 +656,16 @@ def submit_exam(
     ).all()
     correct_map = {q.question_id: (q.correct_answer or "").upper() for q in db_questions}
 
-    # ── Score each question ───────────────────────────────────────────────────
+    # ── Score each question (staged in same transaction — no partial commit) ──
     scored = []
     for eq in exam_questions:
         candidate_ans = answer_map.get(eq.question_id, "")
-        correct_ans = correct_ans_val = correct_map.get(eq.question_id, "")
+        correct_ans_val = correct_map.get(eq.question_id, "")
         is_correct = (candidate_ans == correct_ans_val) if candidate_ans else False
 
         eq.candidate_answer = candidate_ans if candidate_ans else None
         eq.is_correct = is_correct
         scored.append({"is_correct": is_correct})
-
-    # Commit answer records to DB
-    db.commit()
 
     # ── Calculate result ──────────────────────────────────────────────────────
     result_data = calculate_result(scored)
@@ -597,13 +673,15 @@ def submit_exam(
     # ── Shortlisting logic ────────────────────────────────────────────────────
     ats_score = application.ats_score if application else 0.0
     exam_percentage = result_data["percentage"]
+    application_id_val = exam_session.application_id
 
     is_shortlisted = (
         ats_score >= SHORTLIST_ATS_THRESHOLD
         and exam_percentage >= SHORTLIST_EXAM_THRESHOLD
     )
 
-    # ── Persist result ───────────────────────────────────────────────────────
+    # ── Stage result, conditional lock transition, and audit atomically ───────
+    now_utc = datetime.utcnow()
     exam_result = ExamResult(
         exam_id=exam_id,
         score=result_data["score"],
@@ -611,34 +689,53 @@ def submit_exam(
         percentage=result_data["percentage"],
         status=result_data["status"],
         shortlisted=is_shortlisted,
-        submitted_at=datetime.utcnow(),
+        submitted_at=now_utc,
     )
     db.add(exam_result)
 
-    # Lock exam session
-    exam_session.status = ExamStatus.submitted
-    exam_session.end_time = datetime.utcnow()
-    db.commit()
-    db.refresh(exam_result)
+    transitioned = (
+        db.query(ExamSession)
+        .filter(
+            ExamSession.exam_id == exam_id,
+            ExamSession.status == ExamStatus.in_progress,
+        )
+        .update(
+            {"status": ExamStatus.submitted, "end_time": now_utc},
+            synchronize_session=False,
+        )
+    )
+    if transitioned != 1:
+        db.rollback()
+        raise HTTPException(
+            status_code=409,
+            detail="Exam session state changed concurrently and could not be submitted.",
+        )
 
-    # Audit log
     shortlist_label = "shortlisted" if is_shortlisted else "not_shortlisted"
     audit = AuditLog(
-        application_id=exam_session.application_id,
+        application_id=application_id_val,
         decision=shortlist_label,
         reason=f"ATS: {ats_score:.1f}%, Exam: {exam_percentage:.1f}%",
-        timestamp=datetime.utcnow(),
+        timestamp=now_utc,
     )
     db.add(audit)
-    db.commit()
 
-    # Notifications
+    try:
+        db.commit()
+    except Exception:
+        db.rollback()
+        logger.error("[EXAM-ROUTE] Failed to commit exam submission for exam_id=%d", exam_id)
+        raise HTTPException(status_code=500, detail="Failed to submit exam.")
+
+    db.refresh(exam_result)
+
+    # Notifications (after commit only)
     if is_shortlisted:
         create_notification(
             current_user.user_id,
             (
                 f"Congratulations! You have been shortlisted for the position "
-                f"(Application ID: {exam_session.application_id}). "
+                f"(Application ID: {application_id_val}). "
                 f"A recruiter will contact you soon."
             ),
             db
@@ -647,7 +744,7 @@ def submit_exam(
         create_notification(
             current_user.user_id,
             (
-                f"You passed the exam for Application ID: {exam_session.application_id}. "
+                f"You passed the exam for Application ID: {application_id_val}. "
                 f"Score: {exam_percentage:.1f}%. Please wait for recruiter review."
             ),
             db
@@ -656,7 +753,7 @@ def submit_exam(
         create_notification(
             current_user.user_id,
             (
-                f"You did not pass the exam for Application ID: {exam_session.application_id}. "
+                f"You did not pass the exam for Application ID: {application_id_val}. "
                 f"Score: {exam_percentage:.1f}%. Keep improving and try other openings!"
             ),
             db
@@ -707,11 +804,12 @@ def submit_exam(
             db.commit()
             logger.info(
                 "[EXAM-ROUTE] Rejection explanation generated for application_id=%d",
-                exam_session.application_id,
+                application_id_val,
             )
         except Exception as _exc:
+            db.rollback()
             logger.warning(
-                "[EXAM-ROUTE] Could not generate rejection explanation: %s", _exc
+                "[EXAM-ROUTE] Could not generate rejection explanation: %s", type(_exc).__name__
             )
 
     return ExamResultResponse(
