@@ -14,16 +14,19 @@ WS     /behavioral/ws/{exam_id}         — real-time alerts stream
 """
 
 import logging
-import time
 from datetime import datetime
-from collections import defaultdict
 
 from fastapi import APIRouter, Depends, HTTPException, WebSocket, WebSocketDisconnect, Request
 from sqlalchemy.orm import Session
 
 from app.database import get_db
 from app.models.user import User
-from app.utils.security import get_current_user
+from app.utils.dependencies import (
+    require_role,
+    verify_applicant_owns_exam,
+    verify_recruiter_or_admin_exam_access,
+)
+from app.utils.rate_limit import rate_limit_check
 from app.schemas.behavioral_schema import (
     BehavioralEventBatch,
     BatchIngestResponse,
@@ -44,45 +47,49 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/behavioral", tags=["Behavioral Tracking & Cheating Detection"])
 
 
-# ── Simple in-process rate limiter (no external dep required) ─────────────────
-#   Tracks request counts per IP in a sliding 60-second window.
-
-_rate_buckets: dict = defaultdict(list)
 RATE_LIMIT_REQUESTS = 30       # max requests per window
 RATE_LIMIT_WINDOW   = 60       # seconds
 
-def _check_rate_limit(request: Request):
-    ip = request.client.host if request.client else "unknown"
-    now = time.time()
 
-    # Purge old entries
-    _rate_buckets[ip] = [ts for ts in _rate_buckets[ip] if now - ts < RATE_LIMIT_WINDOW]
-
-    if len(_rate_buckets[ip]) >= RATE_LIMIT_REQUESTS:
-        logger.warning(f"[RATE-LIMIT] IP {ip} exceeded limit for /behavioral/events")
-        raise HTTPException(
-            status_code=429,
-            detail=f"Too many requests. Max {RATE_LIMIT_REQUESTS} per {RATE_LIMIT_WINDOW}s.",
-            headers={"Retry-After": str(RATE_LIMIT_WINDOW)},
-        )
-
-    _rate_buckets[ip].append(now)
-
-
-# ── 1. Batch Ingest (high-frequency, rate-limited) ────────────────────────────
+# ── 1. Batch Ingest (authenticated, owner-scoped, in-progress only) ──────────
 
 @router.post("/events", response_model=BatchIngestResponse)
 async def ingest_events(
     request: Request,
     batch: BehavioralEventBatch,
     db: Session = Depends(get_db),
+    current_user: User = Depends(require_role("applicant")),
 ):
     """
-    Accepts a batch of behavioral events from the exam frontend.
+    Accepts a batch of behavioral events from the authenticated applicant's
+    active (in_progress) exam session.
     Buffers via Redis → Celery (falls back to direct DB write if unavailable).
-    Rate-limited to 30 req/min per IP.
+    Rate-limited to 30 req/min per applicant/IP.
     """
-    _check_rate_limit(request)
+    rate_limit_check(
+        request,
+        limit=RATE_LIMIT_REQUESTS,
+        window=RATE_LIMIT_WINDOW,
+        resource=f"behavioral-events:{current_user.user_id}",
+    )
+
+    exam_session, _, _ = verify_applicant_owns_exam(batch.exam_id, current_user, db)
+
+    if batch.user_id is not None and batch.user_id != current_user.user_id:
+        raise HTTPException(
+            status_code=403,
+            detail="user_id does not match authenticated applicant.",
+        )
+
+    status_val = exam_session.status.value if hasattr(exam_session.status, "value") else str(exam_session.status)
+    if status_val != "in_progress":
+        raise HTTPException(
+            status_code=409,
+            detail=f"Cannot record behavioral events for a closed assessment (status='{status_val}').",
+        )
+
+    # Always bind persisted user_id to the authenticated caller
+    batch.user_id = current_user.user_id
 
     try:
         result = await process_event_batch(batch, db)
@@ -98,14 +105,13 @@ async def ingest_events(
 def process_metrics(
     body: ProcessRequest,
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_role("recruiter", "superadmin")),
 ):
     """
     Aggregates all buffered events and recomputes the cheating score on demand.
-    Recruiter / admin only.
+    Owning recruiter or superadmin only.
     """
-    if current_user.role not in ["recruiter", "admin", "superadmin"]:
-        raise HTTPException(status_code=403, detail="Access denied")
+    verify_recruiter_or_admin_exam_access(body.exam_id, current_user, db)
 
     metrics = compute_metrics(body.exam_id, db, user_id=body.user_id)
     return ProcessResponse(
@@ -123,11 +129,10 @@ def process_metrics(
 def get_detailed_metrics(
     exam_id: int,
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_role("recruiter", "superadmin")),
 ):
-    """Returns full behavioral metrics for an exam. Recruiter / admin only."""
-    if current_user.role not in ["recruiter", "admin", "superadmin"]:
-        raise HTTPException(status_code=403, detail="Access denied")
+    """Returns full behavioral metrics for an exam. Owning recruiter or superadmin only."""
+    verify_recruiter_or_admin_exam_access(exam_id, current_user, db)
 
     metrics = compute_metrics(exam_id, db)
     if not metrics:
@@ -165,11 +170,10 @@ def get_detailed_metrics(
 def get_score_by_exam(
     exam_id: int,
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_role("recruiter", "superadmin")),
 ):
-    """Lightweight cheating score for a given exam. Recruiter / admin only."""
-    if current_user.role not in ["recruiter", "admin", "superadmin"]:
-        raise HTTPException(status_code=403, detail="Access denied")
+    """Lightweight cheating score for a given exam. Owning recruiter or superadmin only."""
+    verify_recruiter_or_admin_exam_access(exam_id, current_user, db)
 
     metrics = db.query(ExamBehavioralMetrics).filter(
         ExamBehavioralMetrics.exam_id == exam_id
@@ -195,25 +199,19 @@ def get_score_by_user_exam(
     user_id: int,
     exam_id: int,
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_role("recruiter", "superadmin")),
 ):
     """
     Score lookup scoped to a specific user + exam pair.
-    Returns 404 if no behavioral data exists yet (exam still in progress).
+    Owning recruiter or superadmin only.
+    Returns 404 if no behavioral data exists for this exact user/exam pair.
     """
-    if current_user.role not in ["recruiter", "admin", "superadmin"]:
-        raise HTTPException(status_code=403, detail="Access denied")
+    verify_recruiter_or_admin_exam_access(exam_id, current_user, db)
 
     metrics = db.query(ExamBehavioralMetrics).filter(
         ExamBehavioralMetrics.exam_id == exam_id,
         ExamBehavioralMetrics.user_id == user_id,
     ).first()
-
-    if not metrics:
-        # Try by exam_id alone (user_id may not be stored yet)
-        metrics = db.query(ExamBehavioralMetrics).filter(
-            ExamBehavioralMetrics.exam_id == exam_id
-        ).first()
 
     if not metrics:
         raise HTTPException(status_code=404, detail="No behavioral data found for this user/exam")
@@ -264,11 +262,10 @@ async def websocket_behavioral_alerts(
         await websocket.close(code=4001, reason="Authentication required")
         return
 
-    # ── Validate JWT token ─────────────────────────────────────────────────────
+    # ── Validate JWT token, DB user existence, and exam ownership ─────────────
     try:
         from app.utils.security import decode_token
         from app.database import SessionLocal
-        from app.models.user import User
 
         payload = decode_token(token)
         user_id = payload.get("user_id")
@@ -281,6 +278,29 @@ async def websocket_behavioral_alerts(
             )
             await websocket.close(code=4003, reason="Insufficient permissions")
             return
+
+        db = SessionLocal()
+        try:
+            db_user = db.query(User).filter(User.user_id == user_id).first()
+            if not db_user or db_user.role not in ("recruiter", "superadmin"):
+                logger.warning(
+                    "[WS] Connection rejected — user_id=%s missing or unauthorized for exam_id=%d",
+                    user_id, exam_id,
+                )
+                await websocket.close(code=4001, reason="Invalid user")
+                return
+
+            verify_recruiter_or_admin_exam_access(exam_id, db_user, db)
+        except HTTPException as auth_exc:
+            code = 4003 if auth_exc.status_code in (403, 404) else 4001
+            logger.warning(
+                "[WS] Connection rejected — user_id=%s exam_id=%d status=%d",
+                user_id, exam_id, auth_exc.status_code,
+            )
+            await websocket.close(code=code, reason="Insufficient permissions")
+            return
+        finally:
+            db.close()
 
         logger.info(
             "[WS] Authenticated connection — user_id=%d | role=%s | exam_id=%d",

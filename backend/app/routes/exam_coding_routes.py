@@ -12,7 +12,7 @@ POST /exam/{exam_id}/next            — advance to next coding question (or sig
 """
 
 import logging
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy.orm import Session
 from sqlalchemy.sql import func
 
@@ -31,6 +31,8 @@ from app.schemas.coding_schema import (
     NextQuestionResponse,
 )
 from app.utils.security import get_current_user
+from app.utils.dependencies import verify_applicant_owns_exam
+from app.utils.rate_limit import rate_limit_check
 from app.services.judge0_service import run_code_judge0, submit_code_judge0
 from app.services.behavioral_service import compute_metrics
 from app.services.code_analysis_service import analyze_code_structure
@@ -39,6 +41,24 @@ from app.services.ai_review_service import get_ai_code_review
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/exam", tags=["Integrated Coding Exam"])
+
+
+def _sanitize_hidden_test_results(results: list) -> list:
+    """
+    Remove stdout/stderr/compile_output from hidden test case results so
+    candidates cannot exfiltrate confidential inputs or expected outputs.
+    Public sample-test execution remains available via POST /exam/run-code.
+    """
+    return [
+        {
+            "id": r.get("id"),
+            "passed": bool(r.get("passed")),
+            "status": r.get("status"),
+            "time": r.get("time", 0.0),
+            "memory": r.get("memory", 0.0),
+        }
+        for r in (results or [])
+    ]
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -91,10 +111,8 @@ def get_next_coding_question(
     if current_user.role != "applicant":
         raise HTTPException(status_code=403, detail="Only applicants can fetch exam questions.")
 
-    # Validate session exists
-    session = db.query(ExamSession).filter(ExamSession.exam_id == exam_id).first()
-    if not session:
-        raise HTTPException(status_code=404, detail="Exam session not found.")
+    # Validate session exists and belongs to the authenticated applicant
+    verify_applicant_owns_exam(exam_id, current_user, db)
 
     question = _get_coding_question_for_exam(exam_id, db, exam_db)
     if not question:
@@ -134,15 +152,23 @@ def get_next_coding_question(
 
 @router.post("/run-code", response_model=RunCodeResponse)
 async def run_exam_code(
+    request: Request,
     payload: RunCodeRequest,
     current_user: User = Depends(get_current_user),
 ):
     """
     Execute code against a custom stdin input WITHOUT submitting.
-    Powers the 'Run' button in the exam UI.
+    Powers the 'Run' button in the exam UI (sample / custom input only).
     """
     if current_user.role != "applicant":
         raise HTTPException(status_code=403, detail="Only applicants can run code.")
+
+    rate_limit_check(
+        request,
+        limit=20,
+        window=60,
+        resource=f"run-code:{current_user.user_id}",
+    )
 
     result = await run_code_judge0(
         code=payload.code,
@@ -181,10 +207,8 @@ async def submit_exam_code(
     if current_user.role != "applicant":
         raise HTTPException(status_code=403, detail="Only applicants can submit code.")
 
-    # Validate exam session
-    session = db.query(ExamSession).filter(ExamSession.exam_id == payload.exam_id).first()
-    if not session:
-        raise HTTPException(status_code=404, detail="Exam session not found.")
+    # Validate exam session exists and belongs to the authenticated applicant
+    session, _, _ = verify_applicant_owns_exam(payload.exam_id, current_user, db)
 
     status_val = session.status.value if hasattr(session.status, "value") else str(session.status)
     if status_val == "blocked":
@@ -309,7 +333,7 @@ async def submit_exam_code(
         execution_time=eval_result.get("total_time"),
         has_next_question=False,
         message=f"{passed_label} test cases passed. Expert Score: {round(final_score, 1)} / 1000",
-        test_results=eval_result.get("results", []),
+        test_results=_sanitize_hidden_test_results(eval_result.get("results", [])),
     )
 
 
@@ -332,9 +356,7 @@ def advance_to_next_question(
     if current_user.role != "applicant":
         raise HTTPException(status_code=403, detail="Only applicants can advance exam questions.")
 
-    session = db.query(ExamSession).filter(ExamSession.exam_id == exam_id).first()
-    if not session:
-        raise HTTPException(status_code=404, detail="Exam session not found.")
+    verify_applicant_owns_exam(exam_id, current_user, db)
 
     # Check how many coding submissions exist for this exam
     submission_count = db.query(CodingSubmission).filter(

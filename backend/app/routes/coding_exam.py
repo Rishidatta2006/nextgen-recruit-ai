@@ -8,12 +8,31 @@ from app.models.coding_question import CodingQuestion
 from app.models.coding_submission import CodingSubmission, CodingStatus
 from app.schemas.coding_schema import CodingQuestionOut, CodeSubmit, CodeSubmissionOut
 from app.utils.security import get_current_user
+from app.utils.dependencies import verify_recruiter_or_admin_exam_access
 from app.services.judge0_service import submit_code_judge0
 from app.services.behavioral_service import compute_metrics
 import logging
 
 router = APIRouter(prefix="/coding-exam", tags=["Coding Exam"])
 logger = logging.getLogger(__name__)
+
+
+def _sanitize_hidden_test_results(results: list) -> list:
+    """
+    Strip execution outputs (stdout/stderr/compile_output) from confidential
+    hidden test case results so candidates cannot probe hidden inputs or
+    expected outputs while preserving pass/fail status, timing, and memory.
+    """
+    return [
+        {
+            "id": r.get("id"),
+            "passed": bool(r.get("passed")),
+            "status": r.get("status"),
+            "time": r.get("time", 0.0),
+            "memory": r.get("memory", 0.0),
+        }
+        for r in (results or [])
+    ]
 
 @router.get("/question", response_model=CodingQuestionOut)
 def get_assigned_coding_question(
@@ -31,13 +50,23 @@ def get_assigned_coding_question(
     if not question:
         raise HTTPException(status_code=404, detail="No coding questions available.")
     
-    # Hide test cases from the response payload for candidates
-    # We will clear it out from the return dict but Pydantic out schema might expose it
-    # We should ensure 'hidden_test_cases' is empty
-    question_dict = question.__dict__.copy()
-    question_dict["hidden_test_cases"] = [] 
-    
-    return question_dict
+    # Explicitly map only candidate-safe fields; never return hidden test cases
+    return {
+        "id": question.id,
+        "title": question.title,
+        "description": question.description,
+        "difficulty": question.difficulty,
+        "language": question.language,
+        "allowed_languages": question.allowed_languages,
+        "input_format": question.input_format,
+        "output_format": question.output_format,
+        "constraints": question.constraints,
+        "sample_input": question.sample_input,
+        "sample_output": question.sample_output,
+        "hidden_test_cases": [],
+        "time_limit": question.time_limit,
+        "created_at": question.created_at,
+    }
 
 @router.post("/submit", response_model=CodeSubmissionOut)
 async def submit_coding_exam(
@@ -122,7 +151,7 @@ async def submit_coding_exam(
         "execution_time": eval_result.get("total_time"),
         "memory_used": eval_result.get("max_memory"),
         "created_at": None,
-        "test_results": eval_result.get("results", []),
+        "test_results": _sanitize_hidden_test_results(eval_result.get("results", [])),
         "message": None
     }
 
@@ -138,7 +167,21 @@ def get_submission_result(
     if not sub:
         raise HTTPException(status_code=404, detail="Submission not found")
         
-    if current_user.role == "applicant" and sub.user_id != current_user.user_id:
-        raise HTTPException(status_code=403, detail="Not authorized to view this submission")
-        
-    return sub
+    if current_user.role == "superadmin":
+        return sub
+
+    if current_user.role == "applicant":
+        if sub.user_id != current_user.user_id:
+            raise HTTPException(status_code=403, detail="Not authorized to view this submission")
+        return sub
+
+    if current_user.role == "recruiter":
+        if sub.exam_id is None:
+            raise HTTPException(
+                status_code=403,
+                detail="Not authorized to view standalone coding submissions.",
+            )
+        verify_recruiter_or_admin_exam_access(sub.exam_id, current_user, db)
+        return sub
+
+    raise HTTPException(status_code=403, detail="Not authorized to view this submission")

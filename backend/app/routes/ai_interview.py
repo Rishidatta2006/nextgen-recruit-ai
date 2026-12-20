@@ -38,6 +38,7 @@ from app.models.job import Job
 from app.models.recruiter import RecruiterProfile
 from app.models.ai_interview_session import AIInterviewSession, AIInterviewAnswer
 from app.utils.security import get_current_user
+from app.utils.dependencies import check_ai_interview_eligibility
 from app.config.ai_interview_config import (
     AI_INTERVIEW_MAX_QUESTIONS,
     MAX_AUDIO_SIZE_MB,
@@ -468,6 +469,9 @@ def start_ai_interview(
         raise HTTPException(status_code=404, detail="Application not found.")
     if application.applicant_id != applicant_profile.applicant_id:
         raise HTTPException(status_code=403, detail="This application does not belong to your account.")
+
+    # Enforce existing ATS eligibility plus shortlist or explicit recruiter invite
+    check_ai_interview_eligibility(application_id, db)
 
     # Return existing in-progress session
     existing = db.query(AIInterviewSession).filter(

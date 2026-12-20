@@ -18,6 +18,7 @@ Usage:
 """
 
 import logging
+import os
 import time
 from collections import defaultdict, deque
 from fastapi import Request, HTTPException
@@ -29,13 +30,29 @@ _request_log: dict[str, deque] = defaultdict(deque)
 
 
 def _get_client_ip(request: Request) -> str:
-    """Extract real client IP, respecting X-Forwarded-For for proxied deployments."""
+    """
+    Extract client IP without trusting spoofable forwarded headers by default.
+
+    X-Forwarded-For is honored ONLY when TRUST_PROXY_HEADERS=true AND
+    TRUSTED_PROXY_IPS contains the direct peer IP. Walks right-to-left to
+    select the rightmost untrusted hop so client-injected headers are ignored.
+    """
+    direct_ip = request.client.host if request.client else "unknown"
+    if os.getenv("TRUST_PROXY_HEADERS", "false").lower() != "true":
+        return direct_ip
+
+    trusted_raw = os.getenv("TRUSTED_PROXY_IPS", "")
+    trusted_ips = {ip.strip() for ip in trusted_raw.split(",") if ip.strip()}
+    if not trusted_ips or direct_ip not in trusted_ips:
+        return direct_ip
+
     forwarded_for = request.headers.get("X-Forwarded-For")
     if forwarded_for:
-        return forwarded_for.split(",")[0].strip()
-    if request.client:
-        return request.client.host
-    return "unknown"
+        hops = [ip.strip() for ip in forwarded_for.split(",") if ip.strip()]
+        for hop in reversed(hops):
+            if hop not in trusted_ips:
+                return hop
+    return direct_ip
 
 
 def rate_limit_check(

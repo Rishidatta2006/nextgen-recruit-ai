@@ -3,6 +3,6 @@
 
 import os
 
-# Set DEMO_MODE = True to enable /test routes and bypasses
-# This allows quick demonstrations without waiting for AI or strict criteria
-DEMO_MODE = os.getenv("DEMO_MODE", "True").lower() == "true"
+# Set DEMO_MODE = True explicitly in local development to enable demo flags.
+# Defaults to False (fail-safe).
+DEMO_MODE = os.getenv("DEMO_MODE", "False").lower() == "true"

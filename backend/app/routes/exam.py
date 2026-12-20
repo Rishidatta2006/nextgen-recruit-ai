@@ -39,7 +39,11 @@ from app.schemas.notification_schema import ExamLogRequest
 from app.services.exam_service import get_questions_for_exam, calculate_result
 from app.services.notification_service import create_notification
 from app.utils.security import get_current_user
-from app.utils.dependencies import check_ats_eligibility
+from app.utils.dependencies import (
+    check_ats_eligibility,
+    verify_applicant_owns_exam,
+    verify_recruiter_or_admin_exam_access,
+)
 from app.config.ats_config import (
     SHORTLIST_ATS_THRESHOLD,
     SHORTLIST_EXAM_THRESHOLD,
@@ -385,6 +389,8 @@ def log_exam_event(
     if current_user.role != "applicant":
         raise HTTPException(status_code=403, detail="Only applicants can log exam events.")
 
+    verify_applicant_owns_exam(payload.exam_session_id, current_user, db)
+
     try:
         log_time = datetime.fromisoformat(payload.timestamp.replace("Z", "+00:00"))
     except ValueError:
@@ -461,12 +467,13 @@ def get_exam_violations(
     if current_user.role != "applicant":
         raise HTTPException(status_code=403, detail="Only applicants can fetch this.")
 
+    session_obj, _, _ = verify_applicant_owns_exam(exam_id, current_user, db)
+
     count = db.query(ExamLog).filter(
         ExamLog.exam_id == exam_id,
         ExamLog.violation_flag == True
     ).count()
 
-    session_obj = db.query(ExamSession).filter(ExamSession.exam_id == exam_id).first()
     is_blocked = (session_obj.status == ExamStatus.blocked) if session_obj else False
 
     return {
@@ -488,6 +495,8 @@ def get_exam_logs(
     """
     if current_user.role not in ["recruiter", "superadmin"]:
         raise HTTPException(status_code=403, detail="Access denied.")
+
+    verify_recruiter_or_admin_exam_access(exam_id, current_user, db)
 
     logs = db.query(ExamLog).filter(ExamLog.exam_id == exam_id).all()
     return logs

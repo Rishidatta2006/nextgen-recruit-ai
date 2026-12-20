@@ -2,7 +2,9 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session
 from app.exam_database import get_exam_db
 from app.models.coding_question import CodingQuestion
+from app.models.user import User
 from app.schemas.coding_schema import CodingQuestionCreate, CodingQuestionUpdate, CodingQuestionOut
+from app.utils.dependencies import require_role
 import logging
 from typing import List
 
@@ -10,8 +12,12 @@ router = APIRouter(prefix="/coding-questions", tags=["Coding Questions Admin"])
 logger = logging.getLogger(__name__)
 
 @router.post("", response_model=CodingQuestionOut, status_code=status.HTTP_201_CREATED)
-def create_coding_question(question_in: CodingQuestionCreate, db: Session = Depends(get_exam_db)):
-    """Admin / Recruiter API to create a coding question."""
+def create_coding_question(
+    question_in: CodingQuestionCreate,
+    db: Session = Depends(get_exam_db),
+    current_user: User = Depends(require_role("superadmin")),
+):
+    """Superadmin API to create a coding question."""
     try:
         new_question = CodingQuestion(
             title=question_in.title,
@@ -36,19 +42,34 @@ def create_coding_question(question_in: CodingQuestionCreate, db: Session = Depe
         raise HTTPException(status_code=500, detail="Internal server error")
 
 @router.get("", response_model=List[CodingQuestionOut])
-def list_coding_questions(db: Session = Depends(get_exam_db)):
+def list_coding_questions(
+    db: Session = Depends(get_exam_db),
+    current_user: User = Depends(require_role("superadmin")),
+):
+    """Superadmin API to list all coding questions including confidential test cases."""
     questions = db.query(CodingQuestion).all()
     return questions
 
 @router.get("/{id}", response_model=CodingQuestionOut)
-def get_coding_question(id: int, db: Session = Depends(get_exam_db)):
+def get_coding_question(
+    id: int,
+    db: Session = Depends(get_exam_db),
+    current_user: User = Depends(require_role("superadmin")),
+):
+    """Superadmin API to fetch a single coding question."""
     question = db.query(CodingQuestion).filter(CodingQuestion.id == id).first()
     if not question:
         raise HTTPException(status_code=404, detail="Coding question not found")
     return question
 
 @router.put("/{id}", response_model=CodingQuestionOut)
-def update_coding_question(id: int, question_in: CodingQuestionUpdate, db: Session = Depends(get_exam_db)):
+def update_coding_question(
+    id: int,
+    question_in: CodingQuestionUpdate,
+    db: Session = Depends(get_exam_db),
+    current_user: User = Depends(require_role("superadmin")),
+):
+    """Superadmin API to update a coding question."""
     question = db.query(CodingQuestion).filter(CodingQuestion.id == id).first()
     if not question:
         raise HTTPException(status_code=404, detail="Coding question not found")
@@ -65,7 +86,12 @@ def update_coding_question(id: int, question_in: CodingQuestionUpdate, db: Sessi
     return question
 
 @router.delete("/{id}")
-def delete_coding_question(id: int, db: Session = Depends(get_exam_db)):
+def delete_coding_question(
+    id: int,
+    db: Session = Depends(get_exam_db),
+    current_user: User = Depends(require_role("superadmin")),
+):
+    """Superadmin API to delete a coding question."""
     question = db.query(CodingQuestion).filter(CodingQuestion.id == id).first()
     if not question:
         raise HTTPException(status_code=404, detail="Coding question not found")
