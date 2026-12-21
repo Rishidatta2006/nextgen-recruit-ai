@@ -24,6 +24,8 @@ interface PortalShellProps {
   userInitials: string;
   homePath: string;
   navItems: PortalNavItem[];
+  headerTitle?: string;
+  activePathOverride?: string;
   banner?: React.ReactNode;
   onSignOut?: () => void;
   children: React.ReactNode;
@@ -35,6 +37,8 @@ export function PortalShell({
   userInitials,
   homePath,
   navItems,
+  headerTitle,
+  activePathOverride,
   banner,
   onSignOut,
   children,
@@ -117,7 +121,7 @@ export function PortalShell({
                   `flex items-center gap-3 rounded-lg text-sm font-medium transition-colors whitespace-nowrap ${
                     collapsed ? 'justify-center p-2.5' : 'px-3 py-2'
                   } ${
-                    isActive
+                    isActive || activePathOverride === item.path
                       ? 'bg-primary/10 text-primary'
                       : 'text-text-muted hover:text-text-main hover:bg-surface-hover'
                   }`
@@ -203,7 +207,7 @@ export function PortalShell({
                     to={item.path}
                     className={({ isActive }) =>
                       `flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm font-medium transition-colors ${
-                        isActive
+                        isActive || activePathOverride === item.path
                           ? 'bg-primary/10 text-primary'
                           : 'text-text-muted hover:text-text-main hover:bg-surface-hover'
                       }`
@@ -243,7 +247,7 @@ export function PortalShell({
             </button>
             <div className="min-w-0">
               <div className="text-sm font-semibold text-text-main truncate">
-                {currentNav?.label || portalName}
+                {headerTitle || currentNav?.label || portalName}
               </div>
               <div className="text-xs text-text-muted truncate hidden sm:block">
                 {portalName}

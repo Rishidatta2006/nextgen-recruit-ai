@@ -1,4 +1,3 @@
-import type { ApplicationStatus } from '../../context/ApplicantDataContext';
 import { getStatusTextClass } from './statusTone';
 
 export function StatusLabel({
@@ -15,7 +14,7 @@ export function StatusLabel({
   );
 }
 
-export function ApplicationStatusBadge({ status }: { status: ApplicationStatus }) {
+export function ApplicationStatusBadge({ status }: { status: string }) {
   return <StatusLabel status={status} />;
 }
 

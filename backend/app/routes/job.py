@@ -1,7 +1,19 @@
 from fastapi import APIRouter, Depends, HTTPException, Query
+from sqlalchemy import or_
 from sqlalchemy.orm import Session
 from typing import Optional
 from datetime import date
+
+
+def is_job_deadline_expired(last_date: Optional[date], today: Optional[date] = None) -> bool:
+    """
+    Return True only when a date-only application deadline has strictly passed.
+    Applications remain open through the stated deadline date (business-date convention).
+    Jobs without a deadline (None) never expire.
+    """
+    if last_date is None:
+        return False
+    return last_date < (today or date.today())
 
 from app.database import get_db
 from app.models.user import User
@@ -74,8 +86,12 @@ def get_approved_jobs(
     experience: Optional[str] = Query(None),
     job_type: Optional[str] = Query(None),
 ):
-    """Return all approved jobs with full details, supports filtering."""
-    query = db.query(Job).filter(Job.status == 1)
+    """Return all approved, non-expired jobs with full details, supports filtering."""
+    today = date.today()
+    query = db.query(Job).filter(
+        Job.status == 1,
+        or_(Job.last_date.is_(None), Job.last_date >= today),
+    )
 
     if skill:
         query = query.filter(Job.required_skills.ilike(f"%{skill}%"))
@@ -103,6 +119,7 @@ def get_approved_jobs(
             "company": company,
             "description": job.description,
             "required_skills": job.required_skills,
+            "required_skill_level": job.required_skill_level,
             "experience_required": job.experience_required,
             "salary": job.salary,
             "location": job.location,

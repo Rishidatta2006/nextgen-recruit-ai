@@ -415,9 +415,8 @@ def get_interview_questions(
     )
 
     # ── Fetch interview record ────────────────────────────────────────────────
-    interview = db.query(Interview).filter(
-        Interview.application_id == application_id
-    ).first()
+    _, _, latest_interviews_by_app = load_latest_application_records(db, [application_id])
+    interview = latest_interviews_by_app.get(application_id)
     if not interview:
         raise HTTPException(
             status_code=404,
@@ -489,9 +488,8 @@ def get_my_interview(
             detail="This application does not belong to your account."
         )
 
-    interview = db.query(Interview).filter(
-        Interview.application_id == application_id
-    ).first()
+    _, _, latest_interviews_by_app = load_latest_application_records(db, [application_id])
+    interview = latest_interviews_by_app.get(application_id)
 
     if not interview:
         raise HTTPException(

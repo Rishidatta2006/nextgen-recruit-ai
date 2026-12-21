@@ -24,11 +24,13 @@ const STATUS_TEXT_TONE: Record<string, string> = {
 
   // Restrained positive outcomes
   hired: 'text-success',
+  selected: 'text-success',
   approved: 'text-success',
   verified: 'text-success',
 
   // Restrained error / adverse outcomes
   rejected: 'text-danger',
+  cancelled: 'text-text-muted',
   suspended: 'text-danger',
   failed: 'text-danger',
   critical: 'text-danger',

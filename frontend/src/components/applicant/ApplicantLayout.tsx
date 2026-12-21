@@ -1,5 +1,5 @@
 import React, { Suspense, lazy } from 'react';
-import { Routes, Route, Navigate } from 'react-router-dom';
+import { Routes, Route, Navigate, useLocation, useNavigate } from 'react-router-dom';
 import {
   LayoutDashboard,
   Briefcase,
@@ -8,34 +8,87 @@ import {
   Video,
 } from 'lucide-react';
 import { PortalShell, PortalNavItem } from '../PortalShell';
+import { useAuth } from '../../context/authContextValue';
 import {
-  ApplicantDataProvider,
   getFirstName,
   getInitialsFromName,
   useApplicantData,
-} from '../../context/ApplicantDataContext';
-
-const Dashboard = lazy(() => import('../../pages/applicant/Dashboard'));
-const Jobs = lazy(() => import('../../pages/applicant/Jobs'));
-const Applications = lazy(() => import('../../pages/applicant/Applications'));
-const Profile = lazy(() => import('../../pages/applicant/Profile'));
-const Interviews = lazy(() => import('../../pages/applicant/Interviews'));
+} from '../../context/applicantDataContextValue';
 
 interface LayoutProps {
   basePath?: string;
   banner?: React.ReactNode;
   onSignOut?: () => void;
+  children?: React.ReactNode;
 }
 
 function PageFallback() {
   return (
     <div className="py-16 flex items-center justify-center">
-      <div className="w-6 h-6 rounded-full border-2 border-border border-t-primary animate-spin" aria-label="Loading view" />
+      <div
+        className="w-6 h-6 rounded-full border-2 border-border border-t-primary animate-spin"
+        aria-label="Loading view"
+      />
     </div>
   );
 }
 
-function ApplicantShell({ basePath = '/applicant', banner, onSignOut }: LayoutProps) {
+// Statically gated preview modules — excluded completely from production bundles.
+const PreviewApplicantBundle =
+  import.meta.env.DEV && import.meta.env.VITE_VISUAL_PREVIEW === 'true'
+    ? lazy(async () => {
+        const [ctxMod, dashMod, jobsMod, appsMod, profMod, ivMod] = await Promise.all([
+          import('../../context/ApplicantDataContext'),
+          import('../../pages/applicant/Dashboard'),
+          import('../../pages/applicant/Jobs'),
+          import('../../pages/applicant/Applications'),
+          import('../../pages/applicant/Profile'),
+          import('../../pages/applicant/Interviews'),
+        ]);
+        return {
+          default: function PreviewApplicantShell({
+            basePath = '/__preview/applicant',
+            banner,
+            onSignOut,
+          }: LayoutProps) {
+            return (
+              <ctxMod.ApplicantDataProvider>
+                <PreviewShellInner
+                  basePath={basePath}
+                  banner={banner}
+                  onSignOut={onSignOut}
+                  Dashboard={dashMod.default}
+                  Jobs={jobsMod.default}
+                  Applications={appsMod.default}
+                  Profile={profMod.default}
+                  Interviews={ivMod.default}
+                />
+              </ctxMod.ApplicantDataProvider>
+            );
+          },
+        };
+      })
+    : null;
+
+function PreviewShellInner({
+  basePath,
+  banner,
+  onSignOut,
+  Dashboard,
+  Jobs,
+  Applications,
+  Profile,
+  Interviews,
+}: {
+  basePath: string;
+  banner?: React.ReactNode;
+  onSignOut?: () => void;
+  Dashboard: React.ComponentType;
+  Jobs: React.ComponentType;
+  Applications: React.ComponentType;
+  Profile: React.ComponentType;
+  Interviews: React.ComponentType;
+}) {
   const { profile } = useApplicantData();
   const navItems: PortalNavItem[] = [
     { label: 'Dashboard', path: `${basePath}/dashboard`, icon: LayoutDashboard },
@@ -70,10 +123,60 @@ function ApplicantShell({ basePath = '/applicant', banner, onSignOut }: LayoutPr
   );
 }
 
-export function ApplicantLayout(props: LayoutProps) {
+/**
+ * Authenticated production Applicant Portal shell.
+ * Never mounts synthetic preview fixtures; displays verified AuthProvider identity only.
+ */
+export function LiveApplicantLayout({ children }: { children: React.ReactNode }) {
+  const { user, logout } = useAuth();
+  const location = useLocation();
+  const navigate = useNavigate();
+
+  const navItems: PortalNavItem[] = [
+    { label: 'Dashboard', path: '/applicant/dashboard', icon: LayoutDashboard },
+    { label: 'Jobs', path: '/applicant/jobs', icon: Briefcase },
+    { label: 'Applications', path: '/applicant/applications', icon: FileText },
+    { label: 'Interviews', path: '/applicant/interviews', icon: Video },
+    { label: 'Profile', path: '/applicant/profile', icon: User },
+  ];
+
+  const isFeedbackRoute = /^\/applicant\/feedback\/[^/]+$/.test(location.pathname);
+
+  const handleSignOut = () => {
+    logout();
+    navigate('/login', { replace: true });
+  };
+
+  const displayName = user?.name || 'Applicant';
+
   return (
-    <ApplicantDataProvider>
-      <ApplicantShell {...props} />
-    </ApplicantDataProvider>
+    <PortalShell
+      portalName="Applicant Portal"
+      userLabel={getFirstName(displayName)}
+      userInitials={getInitialsFromName(displayName)}
+      homePath="/applicant/dashboard"
+      navItems={navItems}
+      headerTitle={isFeedbackRoute ? 'My Applications / Rejection feedback' : undefined}
+      activePathOverride={isFeedbackRoute ? '/applicant/applications' : undefined}
+      onSignOut={handleSignOut}
+    >
+      <div key={user?.user_id ?? 'anon'}>{children}</div>
+    </PortalShell>
   );
+}
+
+/**
+ * Development preview entrypoint preserved for PreviewRoutes.tsx.
+ * In production builds this returns null because PreviewApplicantBundle is statically null.
+ */
+export function ApplicantLayout(props: LayoutProps) {
+  if (props.basePath?.startsWith('/__preview')) {
+    if (!PreviewApplicantBundle) return null;
+    return (
+      <Suspense fallback={<PageFallback />}>
+        <PreviewApplicantBundle {...props} />
+      </Suspense>
+    );
+  }
+  return <LiveApplicantLayout>{props.children}</LiveApplicantLayout>;
 }

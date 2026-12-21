@@ -15,6 +15,37 @@ const Login = lazy(() => import('./pages/Login'));
 const Register = lazy(() => import('./pages/Register'));
 const ForgotPassword = lazy(() => import('./pages/ForgotPassword'));
 const ProtectedNotice = lazy(() => import('./pages/ProtectedNotice'));
+const LiveApplicantLayout = lazy(() =>
+  import('./components/applicant/ApplicantLayout').then((m) => ({
+    default: m.LiveApplicantLayout,
+  }))
+);
+const LiveApplicantDashboard = lazy(() =>
+  import('./pages/applicant/Dashboard').then((m) => ({
+    default: m.LiveApplicantDashboard,
+  }))
+);
+const LiveApplicantProfile = lazy(() =>
+  import('./pages/applicant/Profile').then((m) => ({
+    default: m.LiveApplicantProfile,
+  }))
+);
+const LiveApplicantJobs = lazy(() =>
+  import('./pages/applicant/Jobs').then((m) => ({
+    default: m.LiveApplicantJobs,
+  }))
+);
+const LiveApplicantApplications = lazy(() =>
+  import('./pages/applicant/Applications').then((m) => ({
+    default: m.LiveApplicantApplications,
+  }))
+);
+const LiveApplicantInterviews = lazy(() =>
+  import('./pages/applicant/Interviews').then((m) => ({
+    default: m.LiveApplicantInterviews,
+  }))
+);
+const RejectionFeedback = lazy(() => import('./pages/applicant/RejectionFeedback'));
 
 // Isolated development-only preview routes (statically false in production builds).
 const PreviewRoutes =
@@ -184,30 +215,69 @@ function ScrollAndRoutes() {
         />
         <Route path="/forgot-password" element={<ForgotPassword />} />
 
-        {/* ── Applicant portal routes (protected) ────────────────────────────── */}
-        {[
-          { path: '/applicant/dashboard', area: 'Applicant Dashboard' },
-          { path: '/applicant/profile', area: 'Applicant Profile' },
-          { path: '/applicant/jobs', area: 'Available Jobs' },
-          { path: '/applicant/applications', area: 'My Applications' },
-          { path: '/applicant/interviews', area: 'My Interviews' },
-        ].map((route) => (
-          <Route
-            key={route.path}
-            path={route.path}
-            element={
-              <ProtectedRoute allowedRoles={['applicant']}>
-                <ProtectedNotice
-                  area={route.area}
-                  stageLabel="Step 6 — Applicant portal integration"
-                  description="Your session is authenticated. Live applicant portal views are being connected to the FastAPI backend and are not displaying sample records here."
-                />
-              </ProtectedRoute>
-            }
-          />
-        ))}
+        {/* ── Applicant portal routes (protected, live backend) ──────────────── */}
+        <Route
+          path="/applicant/dashboard"
+          element={
+            <ProtectedRoute allowedRoles={['applicant']}>
+              <LiveApplicantLayout>
+                <LiveApplicantDashboard />
+              </LiveApplicantLayout>
+            </ProtectedRoute>
+          }
+        />
+        <Route
+          path="/applicant/profile"
+          element={
+            <ProtectedRoute allowedRoles={['applicant']}>
+              <LiveApplicantLayout>
+                <LiveApplicantProfile />
+              </LiveApplicantLayout>
+            </ProtectedRoute>
+          }
+        />
+        <Route
+          path="/applicant/jobs"
+          element={
+            <ProtectedRoute allowedRoles={['applicant']}>
+              <LiveApplicantLayout>
+                <LiveApplicantJobs />
+              </LiveApplicantLayout>
+            </ProtectedRoute>
+          }
+        />
+        <Route
+          path="/applicant/applications"
+          element={
+            <ProtectedRoute allowedRoles={['applicant']}>
+              <LiveApplicantLayout>
+                <LiveApplicantApplications />
+              </LiveApplicantLayout>
+            </ProtectedRoute>
+          }
+        />
+        <Route
+          path="/applicant/interviews"
+          element={
+            <ProtectedRoute allowedRoles={['applicant']}>
+              <LiveApplicantLayout>
+                <LiveApplicantInterviews />
+              </LiveApplicantLayout>
+            </ProtectedRoute>
+          }
+        />
+        <Route
+          path="/applicant/feedback/:applicationId"
+          element={
+            <ProtectedRoute allowedRoles={['applicant']}>
+              <LiveApplicantLayout>
+                <RejectionFeedback />
+              </LiveApplicantLayout>
+            </ProtectedRoute>
+          }
+        />
 
-        {/* Preserved dynamic assessment & feedback routes (protected) */}
+        {/* Preserved dynamic assessment routes (protected — Step 9) */}
         <Route
           path="/applicant/ai-interview/:applicationId"
           element={
@@ -228,18 +298,6 @@ function ScrollAndRoutes() {
                 area="Integrated Assessment"
                 stageLabel="Step 9 — Assessments and AI interviews"
                 description="This route is preserved and protected. Exam and coding assessment workflows will be enabled during the dedicated assessment stage."
-              />
-            </ProtectedRoute>
-          }
-        />
-        <Route
-          path="/applicant/feedback/:applicationId"
-          element={
-            <ProtectedRoute allowedRoles={['applicant']}>
-              <ProtectedNotice
-                area="Application Feedback"
-                stageLabel="Step 6 — Applicant portal integration"
-                description="This route is preserved and protected. Application feedback will be wired to the backend endpoint in Step 6."
               />
             </ProtectedRoute>
           }

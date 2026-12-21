@@ -1,10 +1,35 @@
-import { useEffect, useState } from 'react';
-import { Calendar, Clock, Video, CheckCircle2, AlertCircle, X, Mic, Camera } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Calendar,
+  Clock,
+  Video,
+  CheckCircle2,
+  AlertCircle,
+  X,
+  Mic,
+  Camera,
+  ExternalLink,
+  RefreshCw,
+} from 'lucide-react';
 import {
   type CompletedInterview,
   type ScheduledInterview,
   useApplicantData,
-} from '../../context/ApplicantDataContext';
+} from '../../context/applicantDataContextValue';
+import { useAuth } from '../../context/authContextValue';
+import {
+  fetchApplicantApplications,
+  fetchApplicantInterviews,
+} from '../../services/applicantService';
+import { normalizeApiError } from '../../services/apiErrors';
+import {
+  classifyInterviewRecord,
+  formatNaiveDateTime,
+  isNaiveDateTimeInPast,
+  isSafeMeetingUrl,
+  type ApplicantApplicationRecord,
+  type ApplicantInterviewRecord,
+} from '../../types/applicant';
 import {
   formatCalendarDate,
   formatTimeRange,
@@ -12,8 +37,236 @@ import {
 } from '../../lib/dateFormat';
 import { PreviewNotice, StatusLabel } from '../../components/applicant/StatusBadge';
 
+/**
+ * Authenticated production Interviews page backed by GET /applicant/interviews.
+ * Cross-references GET /applicant/applications to exclude scheduled rows that
+ * already carry a final decision. Does NOT activate camera/microphone or monitoring.
+ */
+export function LiveApplicantInterviews() {
+  const { user } = useAuth();
+  const requestIdRef = useRef(0);
+
+  const [interviews, setInterviews] = useState<ApplicantInterviewRecord[] | null>(null);
+  const [applications, setApplications] = useState<ApplicantApplicationRecord[] | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+
+  const load = useCallback(async (signal?: AbortSignal) => {
+    const reqId = (requestIdRef.current += 1);
+    setLoading(true);
+    setError(null);
+    try {
+      const [ivList, appList] = await Promise.all([
+        fetchApplicantInterviews(signal),
+        fetchApplicantApplications(signal),
+      ]);
+      if (signal?.aborted || requestIdRef.current !== reqId) return;
+      setInterviews(ivList);
+      setApplications(appList);
+    } catch (err) {
+      if (signal?.aborted || requestIdRef.current !== reqId) return;
+      setInterviews(null);
+      setApplications(null);
+      setError(normalizeApiError(err).message);
+    } finally {
+      if (!signal?.aborted && requestIdRef.current === reqId) {
+        setLoading(false);
+      }
+    }
+  }, []);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    const timerId = window.setTimeout(() => {
+      setInterviews(null);
+      setApplications(null);
+      void load(controller.signal);
+    }, 0);
+    return () => {
+      window.clearTimeout(timerId);
+      controller.abort();
+    };
+  }, [load, user?.user_id]);
+
+  const { activeList, historyList } = useMemo(() => {
+    const list = interviews ?? [];
+    const activeAppIds = applications
+      ? new Set(applications.filter((a) => a.interview_scheduled).map((a) => a.application_id))
+      : undefined;
+
+    const active: ApplicantInterviewRecord[] = [];
+    const history: ApplicantInterviewRecord[] = [];
+    for (const item of list) {
+      if (classifyInterviewRecord(item, activeAppIds) === 'active') {
+        active.push(item);
+      } else {
+        history.push(item);
+      }
+    }
+    active.sort((a, b) => a.scheduled_time.localeCompare(b.scheduled_time));
+    history.sort((a, b) => b.scheduled_time.localeCompare(a.scheduled_time));
+    return { activeList: active, historyList: history };
+  }, [interviews, applications]);
+
+  return (
+    <div className="space-y-8">
+      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 pb-6 border-b border-border">
+        <div className="space-y-1">
+          <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-text-main">
+            Interviews
+          </h1>
+          <p className="text-sm text-text-muted">
+            View latest scheduled interview details and historical records for your applications.
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={() => void load()}
+          disabled={loading}
+          className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-border bg-surface text-sm font-medium text-text-main hover:bg-surface-hover disabled:opacity-60 transition-colors cursor-pointer w-fit"
+        >
+          <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} aria-hidden="true" />
+          <span>Refresh</span>
+        </button>
+      </div>
+
+      {loading && !interviews ? (
+        <div className="bg-surface/95 border border-border rounded-xl p-12 text-center text-sm text-text-muted">
+          Loading interviews...
+        </div>
+      ) : error ? (
+        <div
+          role="alert"
+          className="bg-surface/95 border border-danger/30 rounded-xl p-10 text-center space-y-3"
+        >
+          <AlertCircle className="w-6 h-6 text-danger mx-auto" aria-hidden="true" />
+          <p className="text-sm font-medium text-text-main">Unable to load interviews</p>
+          <p className="text-xs text-text-muted">{error}</p>
+          <button
+            type="button"
+            onClick={() => void load()}
+            className="px-4 py-2 rounded-lg bg-primary text-primary-fg text-sm font-semibold hover:bg-primary-hover cursor-pointer"
+          >
+            Retry
+          </button>
+        </div>
+      ) : (
+        <>
+          <section className="space-y-4">
+            <h2 className="text-base font-semibold text-text-main">Active scheduled interviews</h2>
+            {activeList.length === 0 ? (
+              <div className="bg-surface/95 border border-border rounded-xl p-10 text-center space-y-1.5">
+                <h3 className="text-sm font-semibold text-text-main">No active scheduled interviews</h3>
+                <p className="text-xs text-text-muted">
+                  Active interview sessions will appear here once scheduled by a recruiter.
+                </p>
+              </div>
+            ) : (
+              <div className="bg-surface/95 border border-border rounded-xl divide-y divide-border overflow-hidden">
+                {activeList.map((item) => {
+                  const isPast = isNaiveDateTimeInPast(item.scheduled_time);
+                  const safeUrl = isSafeMeetingUrl(item.meeting_link);
+                  return (
+                    <div
+                      key={item.interview_id}
+                      className="p-5 sm:p-6 flex flex-col lg:flex-row lg:items-center justify-between gap-6"
+                    >
+                      <div className="space-y-2 max-w-2xl">
+                        <div className="flex flex-wrap items-baseline gap-x-3 gap-y-0.5">
+                          <h3 className="text-lg font-semibold text-text-main">{item.job_title}</h3>
+                          <StatusLabel status={isPast ? 'Past scheduled time' : 'Scheduled'} />
+                        </div>
+                        <p className="text-sm text-text-muted">{item.company_name}</p>
+                        <div className="space-y-1 text-xs text-text-muted">
+                          <div className="flex items-center gap-1.5 font-mono tabular-nums">
+                            <Calendar className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                            <span>{formatNaiveDateTime(item.scheduled_time)}</span>
+                          </div>
+                          <p className="text-[11px] text-text-muted">
+                            Timezone not specified by server.
+                            {isPast ? ' This scheduled time appears to be in the past.' : ''}
+                          </p>
+                        </div>
+                        <p className="text-[11px] text-text-muted">
+                          Meeting links open external rooms; authenticated room admission is not
+                          enforced by this link.
+                        </p>
+                      </div>
+
+                      <div className="shrink-0">
+                        {safeUrl ? (
+                          <a
+                            href={item.meeting_link}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-primary text-primary-fg text-sm font-semibold hover:bg-primary-hover transition-colors whitespace-nowrap"
+                          >
+                            <ExternalLink className="w-4 h-4 shrink-0" aria-hidden="true" />
+                            <span>Open meeting link</span>
+                          </a>
+                        ) : (
+                          <span className="text-xs font-medium text-text-muted">
+                            Meeting link unavailable
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </section>
+
+          <section className="space-y-4">
+            <h2 className="text-base font-semibold text-text-main">Completed &amp; cancelled records</h2>
+            {historyList.length === 0 ? (
+              <div className="bg-surface/95 border border-border rounded-xl p-10 text-center text-sm text-text-muted">
+                No completed or cancelled interview records exist yet.
+              </div>
+            ) : (
+              <div className="bg-surface/95 border border-border rounded-xl divide-y divide-border overflow-hidden">
+                {historyList.map((item) => {
+                  const displayStatus =
+                    item.status === 'cancelled'
+                      ? 'Cancelled'
+                      : item.status === 'completed'
+                      ? 'Completed'
+                      : 'Closed';
+                  return (
+                    <div
+                      key={item.interview_id}
+                      className="p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                    >
+                      <div className="space-y-0.5 min-w-0">
+                        <div className="text-sm font-semibold text-text-main">{item.job_title}</div>
+                        <div className="text-xs text-text-muted">
+                          {item.company_name} — {formatNaiveDateTime(item.scheduled_time)} (timezone
+                          not specified)
+                        </div>
+                      </div>
+                      <StatusLabel status={displayStatus} />
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </section>
+
+          <p className="text-xs text-text-muted leading-relaxed">
+            AI interview sessions, camera/microphone checks, and completed rubric summaries are
+            deferred to Step 9. No camera, microphone, or monitoring is active on this page.
+          </p>
+        </>
+      )}
+    </div>
+  );
+}
+
 type DeviceCheckState = 'idle' | 'checking' | 'granted' | 'denied' | 'unavailable';
 
+/**
+ * Development-only preview Interviews page using synthetic ApplicantDataContext.
+ */
 export default function Interviews() {
   const { scheduledInterviews, completedInterviews } = useApplicantData();
   const [selectedReport, setSelectedReport] = useState<CompletedInterview | null>(null);
@@ -56,7 +309,6 @@ export default function Interviews() {
     setDeviceMessage('');
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true, video: true });
-      // Release tracks immediately after checking permission and availability.
       stream.getTracks().forEach((track) => track.stop());
       setDeviceCheck('granted');
       setDeviceMessage('Camera and microphone permissions are available and ready.');
@@ -81,7 +333,6 @@ export default function Interviews() {
 
       <PreviewNotice />
 
-      {/* Scheduled Sessions */}
       <section className="space-y-4">
         <h2 className="text-base font-semibold text-text-main">Scheduled sessions</h2>
         {scheduledInterviews.length === 0 ? (
@@ -154,7 +405,7 @@ export default function Interviews() {
                         className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-primary text-primary-fg text-sm font-semibold hover:bg-primary-hover transition-colors whitespace-nowrap cursor-pointer"
                       >
                         <Video className="w-4 h-4 shrink-0" aria-hidden="true" />
-                        <span>Check setup & join</span>
+                        <span>Check setup &amp; join</span>
                       </button>
                     ) : (
                       <span className="text-xs font-medium text-text-muted">{statusLabel}</span>
@@ -167,23 +418,6 @@ export default function Interviews() {
         )}
       </section>
 
-      {/* Preparation Guidance */}
-      <section className="bg-surface/95 border border-border rounded-xl p-6 space-y-3">
-        <h2 className="text-base font-semibold text-text-main">Before you begin</h2>
-        <ul className="grid grid-cols-1 sm:grid-cols-3 gap-4 text-sm text-text-muted">
-          <li className="border-t border-border pt-3">
-            Use a quiet space with a stable internet connection.
-          </li>
-          <li className="border-t border-border pt-3">
-            Confirm browser permissions for your microphone and camera if required.
-          </li>
-          <li className="border-t border-border pt-3">
-            Keep your resume and any required interview notes open for reference.
-          </li>
-        </ul>
-      </section>
-
-      {/* Completed Sessions */}
       <section className="space-y-4">
         <h2 className="text-base font-semibold text-text-main">Completed sessions</h2>
         {completedInterviews.length === 0 ? (
@@ -227,7 +461,6 @@ export default function Interviews() {
         )}
       </section>
 
-      {/* Pre-Session Device Check Modal */}
       {setupInterview && (
         <div
           className="fixed inset-0 z-50 bg-black/45 flex items-center justify-center p-4"
@@ -258,21 +491,11 @@ export default function Interviews() {
                 <X className="w-4 h-4" aria-hidden="true" />
               </button>
             </div>
-
-            <div className="text-xs text-text-muted space-y-1 bg-surface-subtle/70 border border-border rounded-lg p-3.5">
-              <div className="font-medium text-text-main">Privacy and device access</div>
-              <p className="leading-relaxed">
-                Checking permissions only verifies local camera and microphone availability and
-                immediately releases both devices. No recording, monitoring, or automated evaluation
-                is active during this check.
-              </p>
-            </div>
-
             <div className="flex items-center justify-between gap-4 py-3 px-4 rounded-lg border border-border bg-bg">
               <div className="flex items-center gap-3 text-sm text-text-main">
                 <Camera className="w-4 h-4 text-text-muted" aria-hidden="true" />
                 <Mic className="w-4 h-4 text-text-muted" aria-hidden="true" />
-                <span>Camera & microphone</span>
+                <span>Camera &amp; microphone</span>
               </div>
               <button
                 type="button"
@@ -283,7 +506,6 @@ export default function Interviews() {
                 {deviceCheck === 'checking' ? 'Checking...' : 'Test devices'}
               </button>
             </div>
-
             {deviceMessage && (
               <div
                 role={deviceCheck === 'granted' ? 'status' : 'alert'}
@@ -301,12 +523,6 @@ export default function Interviews() {
                 <span>{deviceMessage}</span>
               </div>
             )}
-
-            <p className="text-xs text-text-muted leading-relaxed">
-              Live session joining is not connected in this frontend preview. Connect the backend
-              interview room service to enforce access windows and launch live interviews.
-            </p>
-
             <div className="flex items-center justify-end gap-3 pt-1">
               <button
                 type="button"
@@ -320,7 +536,6 @@ export default function Interviews() {
         </div>
       )}
 
-      {/* Summary Modal */}
       {selectedReport && (
         <div
           className="fixed inset-0 z-50 bg-black/45 flex items-center justify-center p-4"
@@ -351,14 +566,12 @@ export default function Interviews() {
                 <X className="w-4 h-4" aria-hidden="true" />
               </button>
             </div>
-
             <div className="flex items-center justify-between py-3 px-4 rounded-lg bg-surface-subtle border border-border">
               <span className="text-sm text-text-muted">Sample evaluation score</span>
               <span className="text-lg font-bold font-mono text-text-main tabular-nums">
                 {selectedReport.score}%
               </span>
             </div>
-
             <div className="space-y-2">
               <h4 className="text-sm font-medium text-text-main">Key strengths</h4>
               <ul className="space-y-1 text-sm text-text-muted list-disc list-inside">
@@ -367,12 +580,10 @@ export default function Interviews() {
                 ))}
               </ul>
             </div>
-
             <div className="space-y-1.5">
               <h4 className="text-sm font-medium text-text-main">Reviewer notes</h4>
               <p className="text-sm text-text-muted leading-relaxed">{selectedReport.feedback}</p>
             </div>
-
             <div className="flex justify-end pt-2">
               <button
                 type="button"

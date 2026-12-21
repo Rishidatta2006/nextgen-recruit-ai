@@ -46,25 +46,20 @@ async def validate_upload_file(
     max_mb: float = 5.0,
 ) -> bytes:
     """
-    Read, validate, and return the contents of an uploaded file.
+    Read (bounded), validate, and return the contents of an uploaded file.
 
     Checks:
       1. Extension is in allowed_types whitelist
-      2. File size ≤ max_mb
-      3. Magic bytes match the declared extension (anti-spoofing)
+      2. Streamed read capped at max_bytes + 1 (never reads unbounded bodies)
+      3. Non-empty file content
+      4. Magic bytes match the declared extension (anti-spoofing; does NOT
+         guarantee a PDF document is free of malicious content)
 
-    Args:
-        file:          The FastAPI UploadFile object.
-        allowed_types: Set of allowed lowercase extension strings (e.g. {"pdf"}).
-        max_mb:        Maximum allowed file size in megabytes.
-
-    Returns:
-        The validated file content as bytes.
-
-    Raises:
-        HTTPException 400 for any validation failure.
+    Note: Endpoint-level bounded reads complement — but do not replace —
+    reverse-proxy or ASGI multipart request-body size limits.
     """
     max_bytes = int(max_mb * 1024 * 1024)
+    chunk_size = 64 * 1024
 
     # ── 1. Extension check ────────────────────────────────────────────────────
     filename = file.filename or ""
@@ -77,27 +72,40 @@ async def validate_upload_file(
             detail=f"Invalid file type '.{ext}'. Only {allowed_str} files are accepted.",
         )
 
-    # ── 2. Size check ─────────────────────────────────────────────────────────
-    content = await file.read()
-    if len(content) > max_bytes:
+    # ── 2. Bounded streaming size check (at most max_bytes + 1 bytes) ─────────
+    buffer = bytearray()
+    try:
+        while len(buffer) <= max_bytes:
+            remaining = (max_bytes + 1) - len(buffer)
+            chunk = await file.read(min(chunk_size, remaining))
+            if not chunk:
+                break
+            buffer.extend(chunk)
+    finally:
+        try:
+            await file.seek(0)
+        except Exception:
+            pass
+
+    if len(buffer) > max_bytes:
         raise HTTPException(
             status_code=400,
             detail=f"File too large. Maximum allowed size is {max_mb:.0f} MB.",
         )
 
-    if len(content) == 0:
+    if len(buffer) == 0:
         raise HTTPException(status_code=400, detail="Uploaded file is empty.")
 
-    # ── 3. Magic bytes check (prevents extension spoofing) ────────────────────
+    content = bytes(buffer)
+
+    # ── 3. Magic bytes check (do not rely solely on client MIME type) ─────────
     detected = _detect_file_type(content[:8])
 
-    # For PDF specifically: magic bytes must match
     if ext == "pdf" and detected != "pdf":
         logger.warning(
-            "[FILE-VALIDATE] Extension spoofing attempt: claimed pdf, "
-            "magic bytes indicate '%s' | filename=%s",
+            "[FILE-VALIDATE] Extension/signature mismatch: claimed=.pdf | detected=%s | size=%d bytes",
             detected or "unknown",
-            filename,
+            len(content),
         )
         raise HTTPException(
             status_code=400,
@@ -105,7 +113,8 @@ async def validate_upload_file(
         )
 
     logger.info(
-        "[FILE-VALIDATE] File accepted — name=%s | size=%d bytes | type=%s",
-        filename, len(content), detected or ext,
+        "[FILE-VALIDATE] File accepted — type=%s | size=%d bytes",
+        detected or ext,
+        len(content),
     )
     return content
