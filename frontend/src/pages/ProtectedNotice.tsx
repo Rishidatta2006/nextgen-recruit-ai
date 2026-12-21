@@ -1,6 +1,5 @@
-import { useContext } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
-import { AuthContext } from '../context/authContext';
+import { useAuth } from '../context/authContextValue';
 import { Logo } from '../components/Logo';
 import { ThemeToggle } from '../components/ThemeToggle';
 import { ParticleBackground } from '../components/ParticleBackground';
@@ -13,7 +12,7 @@ interface ProtectedNoticeProps {
 
 /**
  * Honest transitional screen shown on authenticated production portal routes
- * until backend integration for each portal completes in Steps 5–9.
+ * until backend integration for each portal completes in Steps 6–9.
  * Displays verified session identity only — never fabricated records.
  */
 export default function ProtectedNotice({
@@ -21,14 +20,14 @@ export default function ProtectedNotice({
   stageLabel,
   description,
 }: ProtectedNoticeProps) {
-  const { user, logout } = useContext(AuthContext);
+  const { user, logout } = useAuth();
   const navigate = useNavigate();
   const params = useParams();
   const applicationId = params.applicationId;
 
   const handleSignOut = () => {
     logout();
-    navigate('/login');
+    navigate('/login', { replace: true });
   };
 
   return (
@@ -68,8 +67,9 @@ export default function ProtectedNotice({
             </p>
           </div>
           {user && (
-            <div className="rounded-lg border border-border bg-surface-subtle/60 px-4 py-3 text-sm">
+            <div className="rounded-lg border border-border bg-surface-subtle/60 px-4 py-3 text-sm space-y-0.5">
               <div className="text-text-main font-medium">{user.name}</div>
+              <div className="text-xs text-text-muted">{user.email}</div>
               <div className="text-xs text-text-muted">Verified role: {user.role}</div>
             </div>
           )}

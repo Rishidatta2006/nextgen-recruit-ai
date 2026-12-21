@@ -1,20 +1,38 @@
 import React, { useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { AlertCircle, Eye, EyeOff } from 'lucide-react';
+import { AlertCircle, CheckCircle2, Eye, EyeOff } from 'lucide-react';
 import { Logo } from '../components/Logo';
 import { ThemeToggle } from '../components/ThemeToggle';
 import { ParticleBackground } from '../components/ParticleBackground';
-
-type AccountRole = 'applicant' | 'recruiter';
+import { useAuth } from '../context/authContextValue';
+import { normalizeApiError } from '../services/apiErrors';
+import type { PublicRegisterRole } from '../types/auth';
 
 const MIN_PASSWORD_LENGTH = 8;
+const MIN_NAME_LENGTH = 2;
+const MAX_NAME_LENGTH = 100;
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 interface RegisterFieldErrors {
   fullName?: string;
   email?: string;
-  company?: string;
   password?: string;
+}
+
+function validatePasswordRules(password: string): string | null {
+  if (password.length < MIN_PASSWORD_LENGTH) {
+    return `Password must be at least ${MIN_PASSWORD_LENGTH} characters long.`;
+  }
+  if (!/[A-Z]/.test(password)) {
+    return 'Password must contain at least one uppercase letter.';
+  }
+  if (!/[a-z]/.test(password)) {
+    return 'Password must contain at least one lowercase letter.';
+  }
+  if (!/\d/.test(password)) {
+    return 'Password must contain at least one digit.';
+  }
+  return null;
 }
 
 function getPasswordFeedback(password: string) {
@@ -23,87 +41,76 @@ function getPasswordFeedback(password: string) {
       filled: 0,
       tone: 'bg-border',
       status: 'Minimum 8 characters required.',
-      detail: 'Longer passphrases or mixed character types are recommended.',
+      detail: 'Must include uppercase, lowercase, and a digit.',
     };
   }
 
-  if (password.length < MIN_PASSWORD_LENGTH) {
-    const remaining = MIN_PASSWORD_LENGTH - password.length;
+  const ruleError = validatePasswordRules(password);
+  if (ruleError) {
+    const metCount =
+      Number(password.length >= MIN_PASSWORD_LENGTH) +
+      Number(/[A-Z]/.test(password)) +
+      Number(/[a-z]/.test(password)) +
+      Number(/\d/.test(password));
     return {
-      filled: 1,
-      tone: 'bg-danger',
-      status: `${remaining} more character${remaining === 1 ? '' : 's'} required`,
-      detail: 'Minimum 8 characters required.',
-    };
-  }
-
-  const hasMixedCase = /[A-Z]/.test(password) && /[a-z]/.test(password);
-  const hasDigitOrSymbol = /\d|[^A-Za-z0-9]/.test(password);
-
-  if (password.length >= 12 || (hasMixedCase && hasDigitOrSymbol)) {
-    return {
-      filled: 3,
-      tone: 'bg-success',
-      status: 'Meets requirement (strong)',
-      detail: 'Minimum 8 characters met.',
+      filled: metCount >= 3 ? 2 : 1,
+      tone: metCount >= 3 ? 'bg-warning' : 'bg-danger',
+      status: ruleError,
+      detail: 'Must include uppercase, lowercase, and a digit.',
     };
   }
 
   return {
-    filled: 2,
-    tone: 'bg-warning',
-    status: 'Meets minimum length',
-    detail: 'Adding numbers, symbols, or extra length strengthens your password.',
+    filled: 3,
+    tone: 'bg-success',
+    status: 'Meets all requirements',
+    detail: 'Uppercase, lowercase, digit, and minimum length met.',
   };
 }
 
 export default function Register() {
+  const { register } = useAuth();
   const fullNameRef = useRef<HTMLInputElement>(null);
   const emailRef = useRef<HTMLInputElement>(null);
-  const companyRef = useRef<HTMLInputElement>(null);
   const passwordRef = useRef<HTMLInputElement>(null);
+  const submittingRef = useRef(false);
 
-  const [role, setRole] = useState<AccountRole>('applicant');
+  const [role, setRole] = useState<PublicRegisterRole>('applicant');
   const [fullName, setFullName] = useState('');
   const [email, setEmail] = useState('');
-  const [company, setCompany] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [fieldErrors, setFieldErrors] = useState<RegisterFieldErrors>({});
   const [formError, setFormError] = useState<string | null>(null);
+  const [submitting, setSubmitting] = useState(false);
+  const [createdRole, setCreatedRole] = useState<PublicRegisterRole | null>(null);
 
   const passwordFeedback = useMemo(() => getPasswordFeedback(password), [password]);
 
-  const handleRoleChange = (nextRole: AccountRole) => {
-    setRole(nextRole);
-    if (nextRole === 'applicant' && fieldErrors.company) {
-      setFieldErrors((prev) => ({ ...prev, company: undefined }));
-    }
-  };
-
-  const handleSubmit = (e: React.FormEvent<HTMLFormElement>) => {
+  const handleSubmit = async (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
+    if (submittingRef.current) return;
 
     setFormError(null);
     const nextErrors: RegisterFieldErrors = {};
 
-    if (!fullName.trim()) {
-      nextErrors.fullName = 'Enter your full name.';
+    const trimmedName = fullName.trim();
+    if (trimmedName.length < MIN_NAME_LENGTH) {
+      nextErrors.fullName = 'Name must be at least 2 characters.';
+    } else if (trimmedName.length > MAX_NAME_LENGTH) {
+      nextErrors.fullName = 'Name must be 100 characters or fewer.';
     }
 
-    const trimmedEmail = email.trim();
+    const trimmedEmail = email.trim().toLowerCase();
     if (!trimmedEmail) {
       nextErrors.email = 'Enter your email address.';
     } else if (!EMAIL_PATTERN.test(trimmedEmail)) {
       nextErrors.email = 'Enter a valid email address.';
     }
 
-    if (role === 'recruiter' && !company.trim()) {
-      nextErrors.company = 'Enter your company name.';
-    }
-
-    if (password.length < MIN_PASSWORD_LENGTH) {
-      nextErrors.password = `Password must be at least ${MIN_PASSWORD_LENGTH} characters long.`;
+    const pwdError = validatePasswordRules(password);
+    if (pwdError) {
+      nextErrors.password = pwdError;
     }
 
     if (Object.keys(nextErrors).length > 0) {
@@ -112,8 +119,6 @@ export default function Register() {
         fullNameRef.current?.focus();
       } else if (nextErrors.email) {
         emailRef.current?.focus();
-      } else if (nextErrors.company) {
-        companyRef.current?.focus();
       } else if (nextErrors.password) {
         passwordRef.current?.focus();
       }
@@ -121,11 +126,31 @@ export default function Register() {
     }
 
     setFieldErrors({});
-    // Simulated registration success and redirect have been removed.
-    // Real POST /auth/register integration is scheduled for Step 5.
-    setFormError(
-      'Account registration is not yet connected to the backend authentication API in this migration step (scheduled for Step 5).'
-    );
+    submittingRef.current = true;
+    setSubmitting(true);
+
+    try {
+      const result = await register({
+        name: trimmedName,
+        email: trimmedEmail,
+        password,
+        role,
+      });
+      setCreatedRole(result.role);
+    } catch (err) {
+      const normalized = normalizeApiError(err, 'register');
+      if (Object.keys(normalized.fieldErrors).length > 0) {
+        setFieldErrors({
+          fullName: normalized.fieldErrors.fullName,
+          email: normalized.fieldErrors.email,
+          password: normalized.fieldErrors.password,
+        });
+      }
+      setFormError(normalized.message);
+    } finally {
+      submittingRef.current = false;
+      setSubmitting(false);
+    }
   };
 
   return (
@@ -153,14 +178,40 @@ export default function Register() {
               </p>
             </div>
             <ul className="space-y-2.5 text-xs text-text-muted border-t border-border pt-5 leading-relaxed">
-              <li>Applicants can upload resumes, apply to open roles, and review interview feedback.</li>
-              <li>Recruiters can set up a company profile for review, publish approved roles, and evaluate applicants.</li>
+              <li>Applicants can upload resumes, apply to open roles, and review interview feedback once portal integration is complete.</li>
+              <li>Recruiters complete their company profile after signing in. Admin verification is required before posting jobs.</li>
               <li className="text-text-main/90">Administrator accounts are provisioned internally.</li>
             </ul>
           </div>
 
           <div className="order-1 lg:order-2 lg:col-span-7 p-6 sm:p-8 lg:p-10 flex flex-col justify-center">
-              <form onSubmit={handleSubmit} noValidate className="space-y-4">
+            {createdRole ? (
+              <div className="py-6 space-y-5 text-center">
+                <div className="w-12 h-12 rounded-full bg-success/10 text-success flex items-center justify-center mx-auto">
+                  <CheckCircle2 className="w-6 h-6" aria-hidden="true" />
+                </div>
+                <div className="space-y-2">
+                  <h2 className="text-xl font-semibold text-text-main">Account created</h2>
+                  <p className="text-sm text-text-muted max-w-sm mx-auto leading-relaxed">
+                    Your {createdRole} account has been registered. Sign in to continue.
+                  </p>
+                  {createdRole === 'recruiter' && (
+                    <p className="text-xs text-text-muted max-w-sm mx-auto leading-relaxed">
+                      After signing in, you will need to complete your company profile and await administrator verification before restricted recruiter actions become available. Company profile management is scheduled for Step 7.
+                    </p>
+                  )}
+                </div>
+                <div className="flex flex-col sm:flex-row items-center justify-center gap-3 pt-2">
+                  <Link
+                    to="/login"
+                    className="w-full sm:w-auto inline-flex items-center justify-center px-5 h-11 rounded-lg bg-primary text-primary-fg text-sm font-semibold hover:bg-primary-hover transition-colors whitespace-nowrap"
+                  >
+                    Continue to sign in
+                  </Link>
+                </div>
+              </div>
+            ) : (
+              <form onSubmit={(e) => void handleSubmit(e)} noValidate aria-busy={submitting} className="space-y-4">
                 <div className="space-y-2">
                   <span id="account-type-label" className="block text-sm font-medium text-text-main">
                     Account type
@@ -174,8 +225,8 @@ export default function Register() {
                       type="button"
                       role="radio"
                       aria-checked={role === 'applicant'}
-                      onClick={() => handleRoleChange('applicant')}
-                      className={`h-10 px-3 rounded-lg text-sm font-medium border transition-colors cursor-pointer ${
+                      onClick={() => setRole('applicant')}
+                      className={`h-10 px-3 rounded-lg text-sm font-medium border transition-colors cursor-pointer whitespace-nowrap ${
                         role === 'applicant'
                           ? 'bg-primary text-primary-fg border-primary'
                           : 'bg-bg border-border text-text-main hover:bg-surface-hover hover:border-text-muted/40'
@@ -187,8 +238,8 @@ export default function Register() {
                       type="button"
                       role="radio"
                       aria-checked={role === 'recruiter'}
-                      onClick={() => handleRoleChange('recruiter')}
-                      className={`h-10 px-3 rounded-lg text-sm font-medium border transition-colors cursor-pointer ${
+                      onClick={() => setRole('recruiter')}
+                      className={`h-10 px-3 rounded-lg text-sm font-medium border transition-colors cursor-pointer whitespace-nowrap ${
                         role === 'recruiter'
                           ? 'bg-primary text-primary-fg border-primary'
                           : 'bg-bg border-border text-text-main hover:bg-surface-hover hover:border-text-muted/40'
@@ -197,6 +248,11 @@ export default function Register() {
                       Recruiter
                     </button>
                   </div>
+                  {role === 'recruiter' && (
+                    <p className="text-xs text-text-muted leading-relaxed pt-0.5">
+                      Company details are not collected during signup. After signing in, recruiters complete their company profile and undergo verification before posting jobs (Recruiter Portal integration is scheduled for Step 7).
+                    </p>
+                  )}
                 </div>
 
                 {formError && (
@@ -219,6 +275,8 @@ export default function Register() {
                     type="text"
                     autoComplete="name"
                     required
+                    minLength={MIN_NAME_LENGTH}
+                    maxLength={MAX_NAME_LENGTH}
                     value={fullName}
                     aria-invalid={Boolean(fieldErrors.fullName)}
                     aria-describedby={fieldErrors.fullName ? 'reg-name-error' : undefined}
@@ -227,6 +285,7 @@ export default function Register() {
                       if (fieldErrors.fullName) {
                         setFieldErrors((prev) => ({ ...prev, fullName: undefined }));
                       }
+                      if (formError) setFormError(null);
                     }}
                     placeholder="Alex Morgan"
                     className={`w-full h-11 px-3.5 rounded-lg bg-bg border text-sm text-text-main placeholder:text-text-muted/70 focus:border-primary transition-colors ${
@@ -258,6 +317,7 @@ export default function Register() {
                       if (fieldErrors.email) {
                         setFieldErrors((prev) => ({ ...prev, email: undefined }));
                       }
+                      if (formError) setFormError(null);
                     }}
                     placeholder="alex@company.com"
                     className={`w-full h-11 px-3.5 rounded-lg bg-bg border text-sm text-text-main placeholder:text-text-muted/70 focus:border-primary transition-colors ${
@@ -270,39 +330,6 @@ export default function Register() {
                     </p>
                   )}
                 </div>
-
-                {role === 'recruiter' && (
-                  <div className="space-y-1.5">
-                    <label htmlFor="reg-company" className="block text-sm font-medium text-text-main">
-                      Company name
-                    </label>
-                    <input
-                      ref={companyRef}
-                      id="reg-company"
-                      type="text"
-                      autoComplete="organization"
-                      required
-                      value={company}
-                      aria-invalid={Boolean(fieldErrors.company)}
-                      aria-describedby={fieldErrors.company ? 'reg-company-error' : undefined}
-                      onChange={(e) => {
-                        setCompany(e.target.value);
-                        if (fieldErrors.company) {
-                          setFieldErrors((prev) => ({ ...prev, company: undefined }));
-                        }
-                      }}
-                      placeholder="Northwind Engineering"
-                      className={`w-full h-11 px-3.5 rounded-lg bg-bg border text-sm text-text-main placeholder:text-text-muted/70 focus:border-primary transition-colors ${
-                        fieldErrors.company ? 'border-danger' : 'border-border'
-                      }`}
-                    />
-                    {fieldErrors.company && (
-                      <p id="reg-company-error" role="alert" className="text-xs text-danger">
-                        {fieldErrors.company}
-                      </p>
-                    )}
-                  </div>
-                )}
 
                 <div className="space-y-1.5">
                   <label htmlFor="reg-password" className="block text-sm font-medium text-text-main">
@@ -327,6 +354,7 @@ export default function Register() {
                         if (fieldErrors.password) {
                           setFieldErrors((prev) => ({ ...prev, password: undefined }));
                         }
+                        if (formError) setFormError(null);
                       }}
                       placeholder="Minimum 8 characters"
                       className={`w-full h-11 pl-3.5 pr-11 rounded-lg bg-bg border text-sm text-text-main placeholder:text-text-muted/70 focus:border-primary transition-colors ${
@@ -359,13 +387,11 @@ export default function Register() {
                           />
                         ))}
                       </div>
-                      <span className="text-xs font-medium text-text-muted whitespace-nowrap">
+                      <span className="text-xs font-medium text-text-muted">
                         {passwordFeedback.status}
                       </span>
                     </div>
-                    {password && password.length >= MIN_PASSWORD_LENGTH && passwordFeedback.filled === 2 && (
-                      <p className="text-xs text-text-muted">{passwordFeedback.detail}</p>
-                    )}
+                    <p className="text-xs text-text-muted">{passwordFeedback.detail}</p>
                   </div>
                   {fieldErrors.password && (
                     <p id="reg-password-error" role="alert" className="text-xs text-danger">
@@ -376,9 +402,11 @@ export default function Register() {
 
                 <button
                   type="submit"
-                  className="w-full h-11 mt-1 rounded-lg bg-primary text-primary-fg text-sm font-semibold hover:bg-primary-hover transition-colors cursor-pointer whitespace-nowrap"
+                  disabled={submitting}
+                  aria-busy={submitting}
+                  className="w-full h-11 mt-1 rounded-lg bg-primary text-primary-fg text-sm font-semibold hover:bg-primary-hover disabled:opacity-60 disabled:cursor-not-allowed transition-colors cursor-pointer whitespace-nowrap"
                 >
-                  Create account
+                  {submitting ? 'Creating account...' : 'Create account'}
                 </button>
 
                 <p className="pt-2 text-center text-sm text-text-muted">
@@ -388,6 +416,7 @@ export default function Register() {
                   </Link>
                 </p>
               </form>
+            )}
           </div>
         </div>
       </main>

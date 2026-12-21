@@ -1,8 +1,14 @@
-import React, { useContext, useEffect, lazy, Suspense } from 'react';
+import React, { useEffect, lazy, Suspense } from 'react';
 import { BrowserRouter, Routes, Route, Navigate, useLocation } from 'react-router-dom';
 import { MotionConfig } from 'motion/react';
-import { AuthContext } from './context/authContext';
+import { useAuth } from './context/authContextValue';
 import { LoadingScreen } from './components/LoadingScreen';
+import { Logo } from './components/Logo';
+import { ThemeToggle } from './components/ThemeToggle';
+import { ParticleBackground } from './components/ParticleBackground';
+import { getRoleDashboardPath, getSafeReturnPath, isVisualPreviewLocation } from './lib/authRouting';
+import { readStoredToken } from './services/api';
+import type { AuthRole } from './types/auth';
 
 const Home = lazy(() => import('./pages/Home'));
 const Login = lazy(() => import('./pages/Login'));
@@ -27,10 +33,88 @@ function RouteFallback() {
   );
 }
 
-function getRoleDashboardPath(role?: string) {
-  if (role === 'superadmin') return '/admin/dashboard';
-  if (role === 'recruiter') return '/recruiter/dashboard';
-  return '/applicant/dashboard';
+function SessionUnavailableView() {
+  const { errorMessage, retrySessionVerification, logout } = useAuth();
+  return (
+    <div className="min-h-screen bg-bg text-text-main flex flex-col relative">
+      <ParticleBackground />
+      <header className="h-16 px-4 sm:px-6 border-b border-border bg-surface/95 backdrop-blur-sm flex items-center justify-between relative z-10">
+        <div className="flex items-center gap-2.5 shrink-0">
+          <Logo className="h-8 w-auto" />
+          <span className="text-base font-bold tracking-tight text-text-main">
+            NEXTGEN<span className="text-primary">-RECRUIT</span>
+          </span>
+        </div>
+        <ThemeToggle />
+      </header>
+      <main className="flex-1 flex items-center justify-center px-4 sm:px-6 py-12 relative z-10">
+        <div className="w-full max-w-lg bg-surface border border-border rounded-xl p-6 sm:p-8 space-y-5">
+          <div className="space-y-2">
+            <h1 className="text-2xl font-bold tracking-tight text-text-main">
+              Unable to verify session
+            </h1>
+            <p className="text-sm text-text-muted leading-relaxed">
+              {errorMessage ||
+                'The server could not be reached to confirm your session. Protected pages remain hidden until verification succeeds.'}
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-3">
+            <button
+              type="button"
+              onClick={() => void retrySessionVerification()}
+              className="inline-flex items-center justify-center h-10 px-4 rounded-lg bg-primary text-primary-fg text-sm font-semibold hover:bg-primary-hover transition-colors whitespace-nowrap cursor-pointer"
+            >
+              Retry verification
+            </button>
+            <button
+              type="button"
+              onClick={logout}
+              className="inline-flex items-center justify-center h-10 px-4 rounded-lg border border-border bg-surface text-sm font-medium text-text-main hover:bg-surface-hover transition-colors whitespace-nowrap cursor-pointer"
+            >
+              Sign out
+            </button>
+          </div>
+        </div>
+      </main>
+    </div>
+  );
+}
+
+function RouteSessionSync() {
+  const location = useLocation();
+  const { syncRouteSession } = useAuth();
+
+  useEffect(() => {
+    const timerId = window.setTimeout(() => {
+      syncRouteSession(location.pathname);
+    }, 0);
+    return () => window.clearTimeout(timerId);
+  }, [location.pathname, syncRouteSession]);
+
+  return null;
+}
+
+function GuestOnlyRoute({ children }: { children: React.ReactNode }) {
+  const { user, status, previewInitSkipped } = useAuth();
+  const location = useLocation();
+
+  if (
+    status === 'initializing' ||
+    (previewInitSkipped &&
+      !isVisualPreviewLocation(location.pathname) &&
+      Boolean(readStoredToken()))
+  ) {
+    return <LoadingScreen statusText="Verifying session" />;
+  }
+  if (status === 'unavailable') {
+    return <SessionUnavailableView />;
+  }
+  if (status === 'authenticated' && user) {
+    const rawState = location.state as { from?: unknown } | null;
+    const dest = getSafeReturnPath(rawState?.from, user.role);
+    return <Navigate to={dest} replace />;
+  }
+  return <>{children}</>;
 }
 
 function ProtectedRoute({
@@ -38,16 +122,27 @@ function ProtectedRoute({
   allowedRoles,
 }: {
   children: React.ReactNode;
-  allowedRoles: string[];
+  allowedRoles: readonly AuthRole[];
 }) {
-  const { user, loading } = useContext(AuthContext);
+  const { user, status, previewInitSkipped } = useAuth();
+  const location = useLocation();
 
-  if (loading) {
+  if (
+    status === 'initializing' ||
+    (previewInitSkipped &&
+      !isVisualPreviewLocation(location.pathname) &&
+      Boolean(readStoredToken()))
+  ) {
     return <LoadingScreen statusText="Verifying session" />;
   }
 
-  if (!user) {
-    return <Navigate to="/login" replace />;
+  if (status === 'unavailable') {
+    return <SessionUnavailableView />;
+  }
+
+  if (status !== 'authenticated' || !user) {
+    const returnTo = `${location.pathname}${location.search}`;
+    return <Navigate to="/login" state={{ from: returnTo }} replace />;
   }
 
   if (!allowedRoles.includes(user.role)) {
@@ -65,12 +160,28 @@ function ScrollAndRoutes() {
   }, [location.pathname]);
 
   return (
-    <Suspense fallback={<RouteFallback />}>
+    <>
+      <RouteSessionSync />
+      <Suspense fallback={<RouteFallback />}>
       <Routes>
         {/* ── Public routes ──────────────────────────────────────────────────── */}
         <Route path="/" element={<Home />} />
-        <Route path="/login" element={<Login />} />
-        <Route path="/register" element={<Register />} />
+        <Route
+          path="/login"
+          element={
+            <GuestOnlyRoute>
+              <Login />
+            </GuestOnlyRoute>
+          }
+        />
+        <Route
+          path="/register"
+          element={
+            <GuestOnlyRoute>
+              <Register />
+            </GuestOnlyRoute>
+          }
+        />
         <Route path="/forgot-password" element={<ForgotPassword />} />
 
         {/* ── Applicant portal routes (protected) ────────────────────────────── */}
@@ -192,16 +303,18 @@ function ScrollAndRoutes() {
         {/* ── Catch-all fallback ─────────────────────────────────────────────── */}
         <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>
-    </Suspense>
+      </Suspense>
+    </>
   );
 }
 
 export default function App() {
-  const { loading } = useContext(AuthContext);
+  const { status } = useAuth();
+  const isPreview = isVisualPreviewLocation(window.location.pathname);
 
   return (
     <MotionConfig reducedMotion="user">
-      {loading ? (
+      {!isPreview && status === 'initializing' ? (
         <LoadingScreen statusText="Verifying session" />
       ) : (
         <BrowserRouter>

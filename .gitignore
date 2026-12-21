@@ -25,6 +25,8 @@ downloads/
 eggs/
 .eggs/
 lib/
+# Keep frontend TypeScript utility library tracked (not Python build lib/)
+!frontend/src/lib/
 lib64/
 parts/
 sdist/

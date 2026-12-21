@@ -4,6 +4,8 @@ import { Eye, EyeOff, AlertCircle } from 'lucide-react';
 import { Logo } from '../components/Logo';
 import { ThemeToggle } from '../components/ThemeToggle';
 import { ParticleBackground } from '../components/ParticleBackground';
+import { useAuth } from '../context/authContextValue';
+import { normalizeApiError } from '../services/apiErrors';
 
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
@@ -13,21 +15,28 @@ interface LoginFieldErrors {
 }
 
 export default function Login() {
+  const { login, errorMessage: authErrorMessage } = useAuth();
+
   const emailRef = useRef<HTMLInputElement>(null);
   const passwordRef = useRef<HTMLInputElement>(null);
+  const submittingRef = useRef(false);
 
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [fieldErrors, setFieldErrors] = useState<LoginFieldErrors>({});
   const [formError, setFormError] = useState<string | null>(null);
+  const [submitting, setSubmitting] = useState(false);
 
-  const handleSubmit = (e: React.FormEvent<HTMLFormElement>) => {
+  const displayedError = formError ?? authErrorMessage;
+
+  const handleSubmit = async (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
+    if (submittingRef.current) return;
 
     setFormError(null);
     const nextErrors: LoginFieldErrors = {};
-    const trimmedEmail = email.trim();
+    const trimmedEmail = email.trim().toLowerCase();
 
     if (!trimmedEmail) {
       nextErrors.email = 'Enter your email address.';
@@ -35,7 +44,8 @@ export default function Login() {
       nextErrors.email = 'Enter a valid email address.';
     }
 
-    if (!password.trim()) {
+    // Never trim or silently alter the entered password.
+    if (password.length === 0) {
       nextErrors.password = 'Enter your password.';
     }
 
@@ -50,11 +60,19 @@ export default function Login() {
     }
 
     setFieldErrors({});
-    // Simulated login and email-based role guessing have been removed.
-    // Real POST /auth/login integration is scheduled for Step 5.
-    setFormError(
-      'Sign-in is not yet connected to the backend authentication API in this migration step (scheduled for Step 5).'
-    );
+    submittingRef.current = true;
+    setSubmitting(true);
+
+    try {
+      await login({ email: trimmedEmail, password });
+      // GuestOnlyRoute performs the single validated redirect once AuthContext updates.
+    } catch (err) {
+      const normalized = normalizeApiError(err, 'login');
+      setFormError(normalized.message);
+    } finally {
+      submittingRef.current = false;
+      setSubmitting(false);
+    }
   };
 
   return (
@@ -90,14 +108,14 @@ export default function Login() {
           </div>
 
           <div className="order-1 lg:order-2 lg:col-span-7 p-6 sm:p-8 lg:p-10 flex flex-col justify-center">
-            <form onSubmit={handleSubmit} noValidate className="space-y-5">
-              {formError && (
+            <form onSubmit={(e) => void handleSubmit(e)} noValidate aria-busy={submitting} className="space-y-5">
+              {displayedError && (
                 <div
                   role="alert"
                   className="flex items-start gap-2.5 px-3.5 py-2.5 rounded-lg border border-danger/30 bg-danger/10 text-sm text-danger"
                 >
                   <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
-                  <span>{formError}</span>
+                  <span>{displayedError}</span>
                 </div>
               )}
 
@@ -190,9 +208,11 @@ export default function Login() {
 
               <button
                 type="submit"
-                className="w-full h-11 rounded-lg bg-primary text-primary-fg text-sm font-semibold hover:bg-primary-hover transition-colors cursor-pointer whitespace-nowrap"
+                disabled={submitting}
+                aria-busy={submitting}
+                className="w-full h-11 rounded-lg bg-primary text-primary-fg text-sm font-semibold hover:bg-primary-hover disabled:opacity-60 disabled:cursor-not-allowed transition-colors cursor-pointer whitespace-nowrap"
               >
-                Sign in
+                {submitting ? 'Signing in...' : 'Sign in'}
               </button>
             </form>
 
