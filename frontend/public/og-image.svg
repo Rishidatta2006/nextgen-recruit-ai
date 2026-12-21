@@ -1,0 +1,125 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 630" width="1200" height="630" fill="none">
+  <defs>
+    <linearGradient id="ogBg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0c111d" />
+      <stop offset="55%" stop-color="#111827" />
+      <stop offset="100%" stop-color="#0e172a" />
+    </linearGradient>
+    <linearGradient id="ogLeft" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#A8573D" />
+      <stop offset="100%" stop-color="#D27A52" />
+    </linearGradient>
+    <linearGradient id="ogRight" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#B38136" />
+      <stop offset="100%" stop-color="#DDA74F" />
+    </linearGradient>
+  </defs>
+
+  <rect width="1200" height="630" fill="url(#ogBg)" />
+
+  <!-- Subtle node-and-line motif referencing the platform particle network -->
+  <g stroke="#60a5fa" stroke-opacity="0.16" stroke-width="1.25">
+    <line x1="820" y1="90" x2="940" y2="155" />
+    <line x1="940" y1="155" x2="1085" y2="115" />
+    <line x1="940" y1="155" x2="905" y2="290" />
+    <line x1="905" y1="290" x2="1060" y2="335" />
+    <line x1="1085" y1="115" x2="1060" y2="335" />
+    <line x1="1060" y1="335" x2="1135" y2="470" />
+    <line x1="905" y1="290" x2="795" y2="420" />
+    <line x1="795" y1="420" x2="965" y2="510" />
+    <line x1="965" y1="510" x2="1135" y2="470" />
+    <line x1="1060" y1="335" x2="965" y2="510" />
+    <line x1="820" y1="90" x2="735" y2="225" />
+    <line x1="735" y1="225" x2="905" y2="290" />
+    <line x1="735" y1="225" x2="795" y2="420" />
+  </g>
+  <g fill="#93c5fd" fill-opacity="0.42">
+    <circle cx="820" cy="90" r="3.5" />
+    <circle cx="940" cy="155" r="4.5" />
+    <circle cx="1085" cy="115" r="3.5" />
+    <circle cx="735" cy="225" r="3" />
+    <circle cx="905" cy="290" r="5" />
+    <circle cx="1060" cy="335" r="4" />
+    <circle cx="795" cy="420" r="3.5" />
+    <circle cx="965" cy="510" r="4" />
+    <circle cx="1135" cy="470" r="3" />
+  </g>
+
+  <!-- Approved interlocking puzzle-piece mark -->
+  <g transform="translate(88, 134) scale(1.25)">
+    <path
+      d="M 20 20 H 32 A 8 8 0 1 1 48 20 H 60 V 32 A 8 8 0 1 1 60 48 V 60 H 48 A 8 8 0 1 0 32 60 H 20 V 48 A 8 8 0 1 1 20 32 Z"
+      fill="url(#ogLeft)"
+    />
+    <path
+      d="M 60 20 H 72 A 8 8 0 1 1 88 20 H 100 V 32 A 8 8 0 1 1 100 48 V 60 H 88 A 8 8 0 1 0 72 60 H 60 V 48 A 8 8 0 1 0 60 32 Z"
+      fill="url(#ogRight)"
+    />
+    <path
+      d="M 34 28 C 40 28, 43 33, 43 38 L 47 42 L 43 44 C 44 45, 44 47, 42 48 C 44 50, 43 53, 40 54 L 40 58"
+      stroke="white"
+      stroke-width="1.6"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+    />
+    <circle cx="39" cy="36" r="1.1" fill="white" />
+    <path
+      d="M 78 40 L 86 32 M 78 40 L 83 46 L 91 48 M 78 40 L 70 48 M 78 40 L 73 28 M 83 46 L 83 54"
+      stroke="white"
+      stroke-width="1.6"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+    />
+    <circle cx="78" cy="40" r="2" fill="white" />
+    <circle cx="86" cy="32" r="2" fill="white" />
+    <circle cx="91" cy="48" r="2" fill="white" />
+    <circle cx="70" cy="48" r="2" fill="white" />
+    <circle cx="73" cy="28" r="2" fill="white" />
+    <circle cx="83" cy="54" r="2" fill="white" />
+  </g>
+
+  <text
+    x="104"
+    y="314"
+    font-family="Plus Jakarta Sans, system-ui, -apple-system, sans-serif"
+    font-size="60"
+    font-weight="700"
+    letter-spacing="-1.5"
+    fill="#edf2f7"
+  >
+    NEXTGEN<tspan fill="#3b94f6">-RECRUIT</tspan>
+  </text>
+
+  <text
+    x="104"
+    y="372"
+    font-family="Plus Jakarta Sans, system-ui, -apple-system, sans-serif"
+    font-size="25"
+    font-weight="400"
+    fill="#94a3b8"
+  >
+    Structured recruitment management for applicants,
+  </text>
+  <text
+    x="104"
+    y="408"
+    font-family="Plus Jakarta Sans, system-ui, -apple-system, sans-serif"
+    font-size="25"
+    font-weight="400"
+    fill="#94a3b8"
+  >
+    recruiters, and hiring teams.
+  </text>
+
+  <rect x="104" y="476" width="56" height="4" rx="2" fill="#3b94f6" />
+  <text
+    x="104"
+    y="518"
+    font-family="Plus Jakarta Sans, system-ui, -apple-system, sans-serif"
+    font-size="18"
+    font-weight="500"
+    fill="#64748b"
+  >
+    Applications  |  Pipelines  |  Structured Interviews  |  Reviews
+  </text>
+</svg>

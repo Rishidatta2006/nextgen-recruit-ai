@@ -4,13 +4,13 @@ import axios from 'axios';
  * Centralized Axios instance.
  * API base URL is read from the VITE_API_BASE_URL environment variable.
  *
- * Development (.env.development):   VITE_API_BASE_URL=http://127.0.0.1:8000
+ * Development (Vite proxy):         VITE_API_BASE_URL=/api
  * Production  (.env.production):    VITE_API_BASE_URL=https://api.yourdomain.com
  *
- * Falls back to http://127.0.0.1:8000 if the variable is not set (dev convenience only).
+ * Defaults to same-origin '/api' so Vite proxies to FastAPI in development.
  */
 const api = axios.create({
-  baseURL: import.meta.env.VITE_API_BASE_URL || 'http://127.0.0.1:8000',
+  baseURL: import.meta.env.VITE_API_BASE_URL || '/api',
   headers: {
     'Content-Type': 'application/json',
   },

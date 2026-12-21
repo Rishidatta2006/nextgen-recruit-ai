@@ -1,20 +1,75 @@
 <!doctype html>
 <html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>NEXTGEN-RECRUIT — Recruitment Management Platform</title>
+    <meta
+      name="description"
+      content="Structured recruitment management platform for applicants, recruiters, and hiring teams to manage jobs, pipelines, interviews, and reviews."
+    />
+    <meta name="theme-color" content="#f5f7fa" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content="#0c111d" media="(prefers-color-scheme: dark)" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
 
-<head>
-  <meta charset="UTF-8" />
-  <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>NextGenRecruit - Platform</title>
-  <!-- Google Fonts: Inter -->
-  <link rel="preconnect" href="https://fonts.googleapis.com">
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet">
-</head>
+    <!-- Open Graph -->
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="NEXTGEN-RECRUIT" />
+    <meta property="og:title" content="NEXTGEN-RECRUIT — Recruitment Management Platform" />
+    <meta
+      property="og:description"
+      content="Structured recruitment management platform for applicants, recruiters, and hiring teams to manage jobs, pipelines, interviews, and reviews."
+    />
+    <meta property="og:image" content="/og-image.png" />
+    <meta property="og:image:type" content="image/png" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta
+      property="og:image:alt"
+      content="NEXTGEN-RECRUIT — Structured recruitment management platform"
+    />
 
-<body>
-  <div id="root"></div>
-  <script type="module" src="/src/main.jsx"></script>
-</body>
+    <!-- Twitter / X Card -->
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="NEXTGEN-RECRUIT — Recruitment Management Platform" />
+    <meta
+      name="twitter:description"
+      content="Structured recruitment management platform for applicants, recruiters, and hiring teams to manage jobs, pipelines, interviews, and reviews."
+    />
+    <meta name="twitter:image" content="/og-image.png" />
+    <meta
+      name="twitter:image:alt"
+      content="NEXTGEN-RECRUIT — Structured recruitment management platform"
+    />
 
+    <!-- Production canonical URL: add <link rel="canonical" href="https://YOUR_DOMAIN/" /> and og:url once the production domain is configured. -->
+
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@type": "WebApplication",
+        "name": "NEXTGEN-RECRUIT",
+        "applicationCategory": "BusinessApplication",
+        "operatingSystem": "All",
+        "description": "Structured recruitment management platform for applicants, recruiters, and hiring teams to manage jobs, pipelines, interviews, and reviews."
+      }
+    </script>
+
+    <script>
+      (function () {
+        try {
+          var stored = localStorage.getItem('theme');
+          if (stored === 'dark' || (!stored && window.matchMedia('(prefers-color-scheme: dark)').matches)) {
+            document.documentElement.classList.add('dark');
+          } else {
+            document.documentElement.classList.remove('dark');
+          }
+        } catch (e) {}
+      })();
+    </script>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
 </html>
