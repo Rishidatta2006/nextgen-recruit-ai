@@ -23,6 +23,7 @@ from app.utils.application_status import (
     load_latest_application_records,
     resolve_application_outcome,
 )
+from app.utils.interview_time import get_authoritative_db_timezone
 from app.utils.security import get_current_user
 from app.services.ats_service import run_ats_for_application
 from app.config import ats_config
@@ -712,4 +713,6 @@ def get_my_interviews(
             })
 
 
-    return {"success": True, "data": interviews_list}
+    _, tz_label = get_authoritative_db_timezone(db)
+
+    return {"success": True, "interview_timezone": tz_label, "data": interviews_list}

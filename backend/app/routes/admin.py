@@ -1,10 +1,16 @@
+import base64
+import hashlib
+import hmac
+import json
+import logging
 from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from app.database import get_db
 from app.models.user import User
 from app.models.recruiter import RecruiterProfile
-from app.utils.security import get_current_user
+from app.utils.security import SECRET_KEY, get_current_user
 from app.models.job import Job
 from app.models.application import Application
 from app.models.interview import Interview
@@ -14,7 +20,64 @@ from app.utils.application_status import (
     resolve_application_outcome,
 )
 
+logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/admin", tags=["Admin"])
+
+_REVIEW_REVISION_DOMAIN = "nextgen-recruit:recruiter-review-revision:v1"
+_REVIEW_REVISION_PREFIX = "rv1."
+
+
+class RecruiterReviewActionRequest(BaseModel):
+    """Requires the opaque review revision returned by the admin listing."""
+    review_revision: str = Field(..., min_length=16, max_length=128)
+
+
+def compute_recruiter_review_revision(profile: RecruiterProfile) -> str:
+    """
+    Compute a domain-separated opaque HMAC-SHA256 revision token bound to
+    recruiter_id, normalized material company identity fields, and current
+    verification_status.
+
+    Limitation (no DB version column migration in Step 7C-1.1):
+    Content-derived revisions detect changes to those fields between review and
+    decision, but cannot detect A -> B -> A reversions to identical values.
+    """
+    canonical = json.dumps(
+        {
+            "domain": _REVIEW_REVISION_DOMAIN,
+            "recruiter_id": int(profile.recruiter_id),
+            "company_name": (profile.company_name or "").strip(),
+            "company_email": (profile.company_email or "").strip().lower(),
+            "verification_status": int(profile.verification_status or 0),
+        },
+        sort_keys=True,
+        separators=(",", ":"),
+    ).encode("utf-8")
+    digest = hmac.new(
+        SECRET_KEY.encode("utf-8"),
+        canonical,
+        hashlib.sha256,
+    ).digest()
+    encoded = base64.urlsafe_b64encode(digest).decode("ascii").rstrip("=")
+    return f"{_REVIEW_REVISION_PREFIX}{encoded}"
+
+
+def _verify_review_revision(profile: RecruiterProfile, supplied: str) -> None:
+    token = supplied.strip()
+    if not token.startswith(_REVIEW_REVISION_PREFIX):
+        raise HTTPException(
+            status_code=400,
+            detail="Malformed review_revision format. Refresh the pending recruiter list.",
+        )
+    expected = compute_recruiter_review_revision(profile)
+    if not hmac.compare_digest(expected, token):
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                "Company profile information or verification status changed after your review. "
+                "Refresh the recruiter list and review the latest details before deciding."
+            ),
+        )
 
 
 def _require_admin(current_user: User):
@@ -46,7 +109,8 @@ def get_pending_recruiters(
             "email": user.email if user else "Unknown",
             "company": r.company_name,
             "company_email": r.company_email,
-            "company_size": r.company_size
+            "company_size": r.company_size,
+            "review_revision": compute_recruiter_review_revision(r),
         })
 
     return {"success": True, "data": result}
@@ -72,7 +136,8 @@ def get_all_recruiters(
             "name": user.name if user else "Unknown",
             "email": user.email if user else "Unknown",
             "company": r.company_name,
-            "status": "Active"
+            "status": "Active",
+            "review_revision": compute_recruiter_review_revision(r),
         })
 
     return {"success": True, "data": result}
@@ -81,43 +146,87 @@ def get_all_recruiters(
 @router.put("/approve-recruiter/{recruiter_id}")
 def approve_recruiter(
     recruiter_id: int,
+    payload: RecruiterReviewActionRequest,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user)
 ):
     _require_admin(current_user)
 
-    recruiter = db.query(RecruiterProfile).filter(
-        RecruiterProfile.recruiter_id == recruiter_id
-    ).first()
+    # End the implicit read snapshot started by get_current_user() so the
+    # RecruiterProfile row lock serializes cleanly with recruiter profile edits
+    # and job posting verification checks.
+    db.rollback()
+
+    recruiter = (
+        db.query(RecruiterProfile)
+        .filter(RecruiterProfile.recruiter_id == recruiter_id)
+        .with_for_update()
+        .populate_existing()
+        .first()
+    )
 
     if not recruiter:
+        db.rollback()
         raise HTTPException(status_code=404, detail="Recruiter not found")
 
-    recruiter.verification_status = 1
-    db.commit()
+    try:
+        _verify_review_revision(recruiter, payload.review_revision)
+    except HTTPException:
+        db.rollback()
+        raise
 
-    return {"success": True, "message": "Recruiter approved successfully"}
+    recruiter.verification_status = 1
+    response_body = {"success": True, "message": "Recruiter approved successfully"}
+    try:
+        db.commit()
+    except Exception as exc:
+        db.rollback()
+        logger.error("[ADMIN] Failed to approve recruiter_id=%s (%s).", recruiter_id, type(exc).__name__)
+        raise HTTPException(status_code=500, detail="Failed to approve recruiter.")
+
+    return response_body
 
 
 @router.put("/reject-recruiter/{recruiter_id}")
 def reject_recruiter(
     recruiter_id: int,
+    payload: RecruiterReviewActionRequest,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user)
 ):
     _require_admin(current_user)
 
-    recruiter = db.query(RecruiterProfile).filter(
-        RecruiterProfile.recruiter_id == recruiter_id
-    ).first()
+    # End the implicit read snapshot started by get_current_user() before locking.
+    db.rollback()
+
+    recruiter = (
+        db.query(RecruiterProfile)
+        .filter(RecruiterProfile.recruiter_id == recruiter_id)
+        .with_for_update()
+        .populate_existing()
+        .first()
+    )
 
     if not recruiter:
+        db.rollback()
         raise HTTPException(status_code=404, detail="Recruiter not found")
 
-    recruiter.verification_status = 2
-    db.commit()
+    try:
+        _verify_review_revision(recruiter, payload.review_revision)
+    except HTTPException:
+        db.rollback()
+        raise
 
-    return {"success": True, "message": "Recruiter rejected"}
+    recruiter.verification_status = 2
+    response_body = {"success": True, "message": "Recruiter rejected"}
+    try:
+        db.commit()
+    except Exception as exc:
+        db.rollback()
+        logger.error("[ADMIN] Failed to reject recruiter_id=%s (%s).", recruiter_id, type(exc).__name__)
+        raise HTTPException(status_code=500, detail="Failed to reject recruiter.")
+
+    return response_body
 
 
 # ──────────────────────────────────────────────

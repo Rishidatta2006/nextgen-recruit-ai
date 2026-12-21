@@ -46,6 +46,41 @@ const LiveApplicantInterviews = lazy(() =>
   }))
 );
 const RejectionFeedback = lazy(() => import('./pages/applicant/RejectionFeedback'));
+const LiveRecruiterLayout = lazy(() =>
+  import('./components/recruiter/RecruiterLayout').then((m) => ({
+    default: m.LiveRecruiterLayout,
+  }))
+);
+const LiveRecruiterDashboard = lazy(() =>
+  import('./pages/recruiter/Dashboard').then((m) => ({
+    default: m.LiveRecruiterDashboard,
+  }))
+);
+const LiveRecruiterCompanyProfile = lazy(() =>
+  import('./pages/recruiter/CompanyProfile').then((m) => ({
+    default: m.LiveRecruiterCompanyProfile,
+  }))
+);
+const LiveRecruiterPostJob = lazy(() =>
+  import('./pages/recruiter/PostJob').then((m) => ({
+    default: m.LiveRecruiterPostJob,
+  }))
+);
+const LiveRecruiterManageJobs = lazy(() =>
+  import('./pages/recruiter/ManageJobs').then((m) => ({
+    default: m.LiveRecruiterManageJobs,
+  }))
+);
+const LiveRecruiterApplicants = lazy(() =>
+  import('./pages/recruiter/Applicants').then((m) => ({
+    default: m.LiveRecruiterApplicants,
+  }))
+);
+const LiveRecruiterCandidatePerformance = lazy(() =>
+  import('./pages/recruiter/CandidatePerformance').then((m) => ({
+    default: m.LiveRecruiterCandidatePerformance,
+  }))
+);
 
 // Isolated development-only preview routes (statically false in production builds).
 const PreviewRoutes =
@@ -304,28 +339,66 @@ function ScrollAndRoutes() {
         />
 
         {/* ── Recruiter portal routes (protected) ────────────────────────────── */}
-        {[
-          { path: '/recruiter/dashboard', area: 'Recruiter Dashboard' },
-          { path: '/recruiter/profile', area: 'Company Profile' },
-          { path: '/recruiter/post-job', area: 'Post Job' },
-          { path: '/recruiter/jobs', area: 'Manage Jobs' },
-          { path: '/recruiter/applicants', area: 'Applicants' },
-          { path: '/recruiter/candidate-performance', area: 'Candidate Performance' },
-        ].map((route) => (
-          <Route
-            key={route.path}
-            path={route.path}
-            element={
-              <ProtectedRoute allowedRoles={['recruiter']}>
-                <ProtectedNotice
-                  area={route.area}
-                  stageLabel="Step 7 — Recruiter portal integration"
-                  description="Your session is authenticated. Live recruiter portal views are being connected to the FastAPI backend and are not displaying sample records here."
-                />
-              </ProtectedRoute>
-            }
-          />
-        ))}
+        <Route
+          path="/recruiter/dashboard"
+          element={
+            <ProtectedRoute allowedRoles={['recruiter']}>
+              <LiveRecruiterLayout>
+                <LiveRecruiterDashboard />
+              </LiveRecruiterLayout>
+            </ProtectedRoute>
+          }
+        />
+        <Route
+          path="/recruiter/profile"
+          element={
+            <ProtectedRoute allowedRoles={['recruiter']}>
+              <LiveRecruiterLayout>
+                <LiveRecruiterCompanyProfile />
+              </LiveRecruiterLayout>
+            </ProtectedRoute>
+          }
+        />
+        <Route
+          path="/recruiter/post-job"
+          element={
+            <ProtectedRoute allowedRoles={['recruiter']}>
+              <LiveRecruiterLayout>
+                <LiveRecruiterPostJob />
+              </LiveRecruiterLayout>
+            </ProtectedRoute>
+          }
+        />
+        <Route
+          path="/recruiter/jobs"
+          element={
+            <ProtectedRoute allowedRoles={['recruiter']}>
+              <LiveRecruiterLayout>
+                <LiveRecruiterManageJobs />
+              </LiveRecruiterLayout>
+            </ProtectedRoute>
+          }
+        />
+        <Route
+          path="/recruiter/applicants"
+          element={
+            <ProtectedRoute allowedRoles={['recruiter']}>
+              <LiveRecruiterLayout>
+                <LiveRecruiterApplicants />
+              </LiveRecruiterLayout>
+            </ProtectedRoute>
+          }
+        />
+        <Route
+          path="/recruiter/candidate-performance"
+          element={
+            <ProtectedRoute allowedRoles={['recruiter']}>
+              <LiveRecruiterLayout>
+                <LiveRecruiterCandidatePerformance />
+              </LiveRecruiterLayout>
+            </ProtectedRoute>
+          }
+        />
 
         {/* ── Admin portal routes (protected; backend role = 'superadmin') ──── */}
         {[

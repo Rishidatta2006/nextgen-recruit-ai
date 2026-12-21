@@ -120,6 +120,23 @@ export async function fetchApplicantInterviews(
   return parsed;
 }
 
+export async function fetchApplicantInterviewsWithMeta(
+  signal?: AbortSignal
+): Promise<{ interviews: ApplicantInterviewRecord[]; interviewTimezone: string | null }> {
+  const response = await api.get('/applicant/interviews', { signal });
+  const parsed = parseApplicantInterviewsResponse(response.data);
+  if (!parsed) throw new Error('Unexpected interviews response from server.');
+  const rawTz =
+    response.data &&
+    typeof response.data === 'object' &&
+    'interview_timezone' in response.data
+      ? (response.data as { interview_timezone?: unknown }).interview_timezone
+      : null;
+  const interviewTimezone =
+    typeof rawTz === 'string' && rawTz.trim().length > 0 ? rawTz.trim() : null;
+  return { interviews: parsed, interviewTimezone };
+}
+
 export async function fetchRejectionFeedback(
   applicationId: number,
   signal?: AbortSignal

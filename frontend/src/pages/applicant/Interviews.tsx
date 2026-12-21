@@ -19,7 +19,7 @@ import {
 import { useAuth } from '../../context/authContextValue';
 import {
   fetchApplicantApplications,
-  fetchApplicantInterviews,
+  fetchApplicantInterviewsWithMeta,
 } from '../../services/applicantService';
 import { normalizeApiError } from '../../services/apiErrors';
 import {
@@ -47,6 +47,7 @@ export function LiveApplicantInterviews() {
   const requestIdRef = useRef(0);
 
   const [interviews, setInterviews] = useState<ApplicantInterviewRecord[] | null>(null);
+  const [interviewTimezone, setInterviewTimezone] = useState<string | null>(null);
   const [applications, setApplications] = useState<ApplicantApplicationRecord[] | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -56,12 +57,13 @@ export function LiveApplicantInterviews() {
     setLoading(true);
     setError(null);
     try {
-      const [ivList, appList] = await Promise.all([
-        fetchApplicantInterviews(signal),
+      const [ivRes, appList] = await Promise.all([
+        fetchApplicantInterviewsWithMeta(signal),
         fetchApplicantApplications(signal),
       ]);
       if (signal?.aborted || requestIdRef.current !== reqId) return;
-      setInterviews(ivList);
+      setInterviews(ivRes.interviews);
+      setInterviewTimezone(ivRes.interviewTimezone);
       setApplications(appList);
     } catch (err) {
       if (signal?.aborted || requestIdRef.current !== reqId) return;
@@ -183,7 +185,9 @@ export function LiveApplicantInterviews() {
                             <span>{formatNaiveDateTime(item.scheduled_time)}</span>
                           </div>
                           <p className="text-[11px] text-text-muted">
-                            Timezone not specified by server.
+                            {interviewTimezone
+                              ? `Server database timezone: ${interviewTimezone}.`
+                              : 'Timezone not specified by server.'}
                             {isPast ? ' This scheduled time appears to be in the past.' : ''}
                           </p>
                         </div>
@@ -240,8 +244,8 @@ export function LiveApplicantInterviews() {
                       <div className="space-y-0.5 min-w-0">
                         <div className="text-sm font-semibold text-text-main">{item.job_title}</div>
                         <div className="text-xs text-text-muted">
-                          {item.company_name} — {formatNaiveDateTime(item.scheduled_time)} (timezone
-                          not specified)
+                          {item.company_name} — {formatNaiveDateTime(item.scheduled_time)} (
+                          {interviewTimezone ?? 'timezone not specified'})
                         </div>
                       </div>
                       <StatusLabel status={displayStatus} />

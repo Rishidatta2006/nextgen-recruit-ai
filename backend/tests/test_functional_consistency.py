@@ -371,30 +371,87 @@ def test_recruiter_applicants_without_exam_session_and_interview_guards(env):
 
     # Missing recruiter profile -> 404 (not AttributeError 500)
     assert c.post("/recruiter/interview/result", json={"application_id": a.application_id, "decision": "selected"}, headers=hdr(u["rec_noprofile"])).status_code == 404
-    assert c.post("/recruiter/interview/reschedule", json={"application_id": a.application_id, "scheduled_time": "2027-01-01 10:00"}, headers=hdr(u["rec_noprofile"])).status_code == 404
+    assert c.post(
+        "/recruiter/interview/reschedule",
+        json={
+            "application_id": a.application_id,
+            "expected_interview_id": 1,
+            "expected_scheduled_time": "2027-01-01 09:00",
+            "scheduled_time": "2027-01-01 10:00",
+        },
+        headers=hdr(u["rec_noprofile"]),
+    ).status_code == 404
 
     # Invalid decision -> 400; missing application on reschedule -> 404
     assert c.post("/recruiter/interview/result", json={"application_id": a.application_id, "decision": "maybe"}, headers=hdr(u["rec"])).status_code == 400
-    assert c.post("/recruiter/interview/reschedule", json={"application_id": 99999, "scheduled_time": "2027-01-01 10:00"}, headers=hdr(u["rec"])).status_code == 404
+    assert c.post(
+        "/recruiter/interview/reschedule",
+        json={
+            "application_id": 99999,
+            "expected_interview_id": 1,
+            "expected_scheduled_time": "2027-01-01 09:00",
+            "scheduled_time": "2027-01-01 10:00",
+        },
+        headers=hdr(u["rec"]),
+    ).status_code == 404
 
-    # Active scheduled interview can be rescheduled -> 200
-    iv = Interview(application_id=a.application_id, meeting_link="https://meet.jit.si/ok", scheduled_time=now + timedelta(days=1), status="scheduled", decision="pending", created_at=now)
+    # Active scheduled interview can be rescheduled with matching identity & freshness -> 200
+    local_now = datetime.now().replace(second=0, microsecond=0)
+    orig_dt = local_now + timedelta(days=1)
+    orig_str = orig_dt.strftime("%Y-%m-%d %H:%M")
+    iv = Interview(application_id=a.application_id, meeting_link="https://meet.jit.si/ok", scheduled_time=orig_dt, status="scheduled", decision="pending", created_at=now)
     db.add(iv)
     db.commit()
-    assert c.post("/recruiter/interview/reschedule", json={"application_id": a.application_id, "scheduled_time": "2027-01-05 15:00"}, headers=hdr(u["rec"])).status_code == 200
+    assert c.post(
+        "/recruiter/interview/reschedule",
+        json={
+            "application_id": a.application_id,
+            "expected_interview_id": iv.interview_id,
+            "expected_scheduled_time": orig_str,
+            "scheduled_time": "2027-01-05 15:00",
+        },
+        headers=hdr(u["rec"]),
+    ).status_code == 200
     # Invalid time format -> 400 (no bare except)
-    assert c.post("/recruiter/interview/reschedule", json={"application_id": a.application_id, "scheduled_time": "not-a-date"}, headers=hdr(u["rec"])).status_code == 400
+    assert c.post(
+        "/recruiter/interview/reschedule",
+        json={
+            "application_id": a.application_id,
+            "expected_interview_id": iv.interview_id,
+            "expected_scheduled_time": "2027-01-05 15:00",
+            "scheduled_time": "not-a-date",
+        },
+        headers=hdr(u["rec"]),
+    ).status_code == 400
 
     # Cancelled interview -> cannot reschedule (409) or record result (409)
     iv.status = "cancelled"
     db.commit()
-    assert c.post("/recruiter/interview/reschedule", json={"application_id": a.application_id, "scheduled_time": "2027-01-06 15:00"}, headers=hdr(u["rec"])).status_code == 409
+    assert c.post(
+        "/recruiter/interview/reschedule",
+        json={
+            "application_id": a.application_id,
+            "expected_interview_id": iv.interview_id,
+            "expected_scheduled_time": "2027-01-05 15:00",
+            "scheduled_time": "2027-01-06 15:00",
+        },
+        headers=hdr(u["rec"]),
+    ).status_code == 409
     assert c.post("/recruiter/interview/result", json={"application_id": a.application_id, "decision": "selected"}, headers=hdr(u["rec"])).status_code == 409
 
     # Completed interview -> cannot reschedule (409)
     iv.status = "completed"
     db.commit()
-    assert c.post("/recruiter/interview/reschedule", json={"application_id": a.application_id, "scheduled_time": "2027-01-07 15:00"}, headers=hdr(u["rec"])).status_code == 409
+    assert c.post(
+        "/recruiter/interview/reschedule",
+        json={
+            "application_id": a.application_id,
+            "expected_interview_id": iv.interview_id,
+            "expected_scheduled_time": "2027-01-05 15:00",
+            "scheduled_time": "2027-01-07 15:00",
+        },
+        headers=hdr(u["rec"]),
+    ).status_code == 409
 
     # Cancelled row does NOT appear as interview_scheduled=True
     iv.status = "cancelled"
@@ -612,12 +669,13 @@ def test_interview_result_endpoint_guards_persistence_and_rollback(env):
     db.commit()
     assert c.post(f"/interview/result/{a_main.application_id}", json={"decision": "selected"}, headers=hdr(u["rec"])).status_code == 409
 
-    # Subsequent active scheduled interview + ExamResult -> valid decision persists atomically
+    # Subsequent active scheduled interview (scheduled time elapsed) + ExamResult -> valid decision persists atomically
     es = ExamSession(application_id=a_main.application_id, status=ExamStatus.submitted)
     db.add(es)
     db.commit()
     er = ExamResult(exam_id=es.exam_id, score=8, total_questions=10, percentage=80.0, status="pass", shortlisted=True)
-    iv_new = Interview(application_id=a_main.application_id, meeting_link="https://meet.jit.si/new", scheduled_time=now + timedelta(days=1), status="scheduled", decision="pending", created_at=now)
+    elapsed_dt = datetime.now().replace(second=0, microsecond=0) - timedelta(hours=1)
+    iv_new = Interview(application_id=a_main.application_id, meeting_link="https://meet.jit.si/new", scheduled_time=elapsed_dt, status="scheduled", decision="pending", created_at=now)
     db.add_all([er, iv_new])
     db.commit()
 
@@ -998,6 +1056,16 @@ def test_all_decision_endpoints_and_scheduling_parity(env):
         assert c.post(f"/interview/schedule/{a1.application_id}", json={"scheduled_time": "2027-02-02 10:00"}, headers=hdr(u["rec"])).status_code == 409
         assert c.post("/recruiter/interview/schedule", json={"application_id": a1.application_id, "scheduled_time": "2027-02-02 10:00"}, headers=hdr(u["rec"])).status_code == 409
 
+        # Advance a1's scheduled interview to elapsed time so post-interview decision is eligible
+        iv_a1 = (
+            db.query(Interview)
+            .filter(Interview.application_id == a1.application_id, Interview.status == "scheduled")
+            .first()
+        )
+        iv_a1.scheduled_time = datetime.now().replace(second=0, microsecond=0) - timedelta(hours=1)
+        db.commit()
+        iv_a1_time_str = iv_a1.scheduled_time.strftime("%Y-%m-%d %H:%M")
+
         # Finalize a1 via /recruiter/interview/result -> ALL other decision/reschedule/schedule endpoints return 409!
         ai1 = AIInterviewSession(application_id=a1.application_id, applicant_id=p["ap_full"].applicant_id, job_id=j["job1"].job_id, status="completed")
         db.add(ai1)
@@ -1008,7 +1076,16 @@ def test_all_decision_endpoints_and_scheduling_parity(env):
         assert c.post(f"/recruiter/decision/{a1.application_id}", json={"decision": "reject"}, headers=hdr(u["rec"])).status_code == 409
         assert c.post(f"/recruiter/decision/{a1.application_id}", json={"decision": "interview"}, headers=hdr(u["rec"])).status_code == 409
         assert c.post(f"/ai-interview/recruiter/session/{ai1.session_id}/decision", data={"decision": "rejected"}, headers=hdr(u["rec"])).status_code == 409
-        assert c.post("/recruiter/interview/reschedule", json={"application_id": a1.application_id, "scheduled_time": "2027-02-05 10:00"}, headers=hdr(u["rec"])).status_code == 409
+        assert c.post(
+            "/recruiter/interview/reschedule",
+            json={
+                "application_id": a1.application_id,
+                "expected_interview_id": iv_a1.interview_id,
+                "expected_scheduled_time": iv_a1_time_str,
+                "scheduled_time": "2027-02-05 10:00",
+            },
+            headers=hdr(u["rec"]),
+        ).status_code == 409
         assert c.post(f"/interview/schedule/{a1.application_id}", json={"scheduled_time": "2027-02-05 10:00"}, headers=hdr(u["rec"])).status_code == 409
         assert c.post("/recruiter/interview/schedule", json={"application_id": a1.application_id, "scheduled_time": "2027-02-05 10:00"}, headers=hdr(u["rec"])).status_code == 409
 

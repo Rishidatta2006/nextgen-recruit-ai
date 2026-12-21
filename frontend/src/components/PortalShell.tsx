@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { Link, NavLink, useLocation, useNavigate } from 'react-router-dom';
 import {
   ChevronLeft,
@@ -47,20 +47,56 @@ export function PortalShell({
   const [mobileOpenForPath, setMobileOpenForPath] = useState<string | null>(null);
   const location = useLocation();
   const navigate = useNavigate();
+  const mobileDrawerRef = useRef<HTMLElement>(null);
+  const mobileMenuButtonRef = useRef<HTMLButtonElement>(null);
+  const mobileCloseButtonRef = useRef<HTMLButtonElement>(null);
+  const wasMobileOpenRef = useRef(false);
 
   const mobileOpen = mobileOpenForPath === location.pathname;
   const setMobileOpen = (open: boolean) =>
     setMobileOpenForPath(open ? location.pathname : null);
 
   useEffect(() => {
-    if (!mobileOpen) return;
+    if (!mobileOpen) {
+      if (wasMobileOpenRef.current) {
+        wasMobileOpenRef.current = false;
+        mobileMenuButtonRef.current?.focus();
+      }
+      return;
+    }
+    wasMobileOpenRef.current = true;
     const prevOverflow = document.body.style.overflow;
     document.body.style.overflow = 'hidden';
+    const focusTimer = window.setTimeout(() => {
+      mobileCloseButtonRef.current?.focus();
+    }, 0);
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setMobileOpenForPath(null);
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        setMobileOpenForPath(null);
+        return;
+      }
+      if (e.key === 'Tab' && mobileDrawerRef.current) {
+        const focusable = Array.from(
+          mobileDrawerRef.current.querySelectorAll<HTMLElement>(
+            'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
+          )
+        );
+        if (focusable.length === 0) return;
+        const first = focusable[0];
+        const last = focusable[focusable.length - 1];
+        if (e.shiftKey && document.activeElement === first) {
+          e.preventDefault();
+          last.focus();
+        } else if (!e.shiftKey && document.activeElement === last) {
+          e.preventDefault();
+          first.focus();
+        }
+      }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => {
+      window.clearTimeout(focusTimer);
       document.body.style.overflow = prevOverflow;
       window.removeEventListener('keydown', onKeyDown);
     };
@@ -175,7 +211,13 @@ export function PortalShell({
             onClick={() => setMobileOpen(false)}
             aria-hidden="true"
           />
-          <aside className="relative w-[264px] max-w-[85vw] bg-surface border-r border-border h-full flex flex-col z-10">
+          <aside
+            ref={mobileDrawerRef}
+            role="dialog"
+            aria-modal="true"
+            aria-label={`${portalName} navigation menu`}
+            className="relative w-[264px] max-w-[85vw] bg-surface border-r border-border h-full flex flex-col z-10"
+          >
             <div className="h-16 px-4 border-b border-border flex items-center justify-between">
               <Link to={homePath} className="flex items-center gap-2.5 min-w-0">
                 <Logo className="h-7 w-auto shrink-0" />
@@ -184,6 +226,7 @@ export function PortalShell({
                 </span>
               </Link>
               <button
+                ref={mobileCloseButtonRef}
                 type="button"
                 onClick={() => setMobileOpen(false)}
                 aria-label="Close navigation menu"
@@ -238,9 +281,11 @@ export function PortalShell({
         <header className="sticky top-0 z-20 h-16 bg-surface/95 backdrop-blur-sm border-b border-border px-4 sm:px-6 lg:px-8 flex items-center justify-between gap-4 shrink-0">
           <div className="flex items-center gap-3 min-w-0">
             <button
+              ref={mobileMenuButtonRef}
               type="button"
               onClick={() => setMobileOpen(true)}
               aria-label="Open navigation menu"
+              aria-expanded={mobileOpen}
               className="lg:hidden w-9 h-9 rounded-lg border border-border bg-surface text-text-main flex items-center justify-center hover:bg-surface-hover shrink-0"
             >
               <Menu className="w-4 h-4" />

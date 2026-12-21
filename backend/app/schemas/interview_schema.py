@@ -46,4 +46,6 @@ class RecruiterResultRequest(BaseModel):
 
 class RecruiterRescheduleRequest(BaseModel):
     application_id: int
+    expected_interview_id: int
+    expected_scheduled_time: str
     scheduled_time: str
