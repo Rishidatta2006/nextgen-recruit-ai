@@ -725,7 +725,7 @@ def test_interview_result_endpoint_guards_persistence_and_rollback(env):
     assert c.post(f"/interview/result/{a_no_iv.application_id}", json={"decision": "selected"}, headers=hdr(u["rec"])).status_code == 409
 
     # Valid selection WITHOUT ExamResult does NOT fabricate ExamResult and agrees across all 3 portals
-    iv_no_er = Interview(application_id=a_no_er.application_id, meeting_link="https://meet.jit.si/ne", scheduled_time=now, status="scheduled", decision="pending", created_at=now)
+    iv_no_er = Interview(application_id=a_no_er.application_id, meeting_link="https://meet.jit.si/ne", scheduled_time=elapsed_dt, status="scheduled", decision="pending", created_at=now)
     db.add(iv_no_er)
     db.commit()
     notif_count_before = db.query(Notification).count()
