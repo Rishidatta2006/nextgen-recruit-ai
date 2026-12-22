@@ -132,9 +132,11 @@ export function getSafeReturnPath(rawFrom: unknown, role: AuthRole): string {
 }
 
 export function isVisualPreviewLocation(pathname: string): boolean {
+  const previewEnabled =
+    (import.meta.env.DEV && import.meta.env.VITE_VISUAL_PREVIEW === 'true') ||
+    import.meta.env.VITE_PUBLIC_PORTFOLIO_DEMO === 'true';
   return (
-    import.meta.env.DEV &&
-    import.meta.env.VITE_VISUAL_PREVIEW === 'true' &&
+    previewEnabled &&
     (pathname === '/__preview' || pathname.startsWith('/__preview/'))
   );
 }

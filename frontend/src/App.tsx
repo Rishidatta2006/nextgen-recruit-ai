@@ -7,6 +7,7 @@ import { Logo } from './components/Logo';
 import { ThemeToggle } from './components/ThemeToggle';
 import { ParticleBackground } from './components/ParticleBackground';
 import { getRoleDashboardPath, getSafeReturnPath, isVisualPreviewLocation } from './lib/authRouting';
+import { isPublicPortfolioDemoEnabled } from './lib/demoMode';
 import { readStoredToken } from './services/api';
 import type { AuthRole } from './types/auth';
 
@@ -136,9 +137,10 @@ const LiveCodingQuestions = lazy(() =>
   }))
 );
 
-// Isolated development-only preview routes (statically false in production builds).
+// Isolated preview routes (dev visual preview OR explicit Vercel public portfolio demo).
 const PreviewRoutes =
-  import.meta.env.DEV && import.meta.env.VITE_VISUAL_PREVIEW === 'true'
+  (import.meta.env.DEV && import.meta.env.VITE_VISUAL_PREVIEW === 'true') ||
+  isPublicPortfolioDemoEnabled()
     ? lazy(() => import('./preview/PreviewRoutes'))
     : null;
 
@@ -278,6 +280,24 @@ function ScrollAndRoutes() {
   useEffect(() => {
     window.scrollTo({ top: 0, behavior: 'auto' });
   }, [location.pathname]);
+
+  if (isPublicPortfolioDemoEnabled()) {
+    return (
+      <Suspense fallback={<RouteFallback />}>
+        <Routes>
+          <Route path="/" element={<Home />} />
+          {PreviewRoutes && <Route path="/__preview/*" element={<PreviewRoutes />} />}
+          <Route path="/login" element={<Navigate to="/__preview" replace />} />
+          <Route path="/register" element={<Navigate to="/__preview" replace />} />
+          <Route path="/forgot-password" element={<Navigate to="/__preview" replace />} />
+          <Route path="/applicant/*" element={<Navigate to="/__preview/applicant/dashboard" replace />} />
+          <Route path="/recruiter/*" element={<Navigate to="/__preview/recruiter/dashboard" replace />} />
+          <Route path="/admin/*" element={<Navigate to="/__preview/admin/dashboard" replace />} />
+          <Route path="*" element={<Navigate to="/" replace />} />
+        </Routes>
+      </Suspense>
+    );
+  }
 
   return (
     <>
@@ -547,7 +567,8 @@ function ScrollAndRoutes() {
 
 export default function App() {
   const { status } = useAuth();
-  const isPreview = isVisualPreviewLocation(window.location.pathname);
+  const isPreview =
+    isPublicPortfolioDemoEnabled() || isVisualPreviewLocation(window.location.pathname);
 
   return (
     <MotionConfig reducedMotion="user">

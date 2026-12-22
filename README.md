@@ -188,7 +188,10 @@ All three jobs in [ci.yml](.github/workflows/ci.yml) pass on `frontend-integrati
 
 See [docs/production-deployment-checklist.md](docs/production-deployment-checklist.md) and [docs/stage-12-preparation.md](docs/stage-12-preparation.md) for full operator instructions:
 - **Single-Host Docker Compose (`docker-compose.prod.yml`):** Serves the compiled Vite SPA and `/api/*` proxy through Caddy 2 on ports `80`/`443`, keeping MySQL 8 and FastAPI private on an internal bridge network.
-- **Vercel Frontend Option:** The `frontend/` Vite React app can be deployed to Vercel (with an SPA rewrite to `/index.html` and `/api/:path*` rewrite or `VITE_API_BASE_URL` pointing to a separately hosted HTTPS FastAPI + MySQL 8 + persistent volume backend).
+- **Zero-Cost Vercel Portfolio Demo (`frontend/vercel.json`):**
+  - Deploy `frontend/` to Vercel Hobby (`npm run build`, output `dist`) with `VITE_PUBLIC_PORTFOLIO_DEMO=true` set in Vercel Environment Variables.
+  - Exposes `/__preview` (`Applicant`, `Recruiter`, and `Admin` portals) using isolated synthetic data with zero backend calls, zero real authentication/tokens, and SPA fallback routing (`frontend/vercel.json`).
+  - Leave `VITE_PUBLIC_PORTFOLIO_DEMO` unset (`false`) for real production deployments backed by FastAPI and MySQL 8.
 
 ---
 

@@ -12,6 +12,7 @@ import {
 import { normalizeApiError } from '../services/apiErrors';
 import { fetchMeRequest, loginRequest, registerRequest } from '../services/authService';
 import { isVisualPreviewLocation } from '../lib/authRouting';
+import { isPublicPortfolioDemoEnabled } from '../lib/demoMode';
 import { SessionIdentityTracker } from '../lib/sessionIdentity';
 import type {
   AuthStatus,
@@ -41,13 +42,13 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<AuthUser | null>(null);
   const [token, setToken] = useState<string | null>(null);
   const [status, setStatus] = useState<AuthStatus>(() => {
-    if (isVisualPreviewLocation(window.location.pathname)) {
+    if (isPublicPortfolioDemoEnabled() || isVisualPreviewLocation(window.location.pathname)) {
       return 'unauthenticated';
     }
     return readStoredToken() ? 'initializing' : 'unauthenticated';
   });
-  const [previewInitSkipped, setPreviewInitSkipped] = useState<boolean>(() =>
-    isVisualPreviewLocation(window.location.pathname)
+  const [previewInitSkipped, setPreviewInitSkipped] = useState<boolean>(
+    () => isPublicPortfolioDemoEnabled() || isVisualPreviewLocation(window.location.pathname)
   );
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [sessionId, setSessionId] = useState<number>(0);
@@ -168,9 +169,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     return clearExpiryTimer;
   }, [clearExpiryTimer, status, token, verifyStoredSession]);
 
-  // Initial session restoration (skipped on dev-only preview routes).
+  // Initial session restoration (skipped in public demo or dev-only preview routes).
   useEffect(() => {
-    if (isVisualPreviewLocation(window.location.pathname)) {
+    if (isPublicPortfolioDemoEnabled() || isVisualPreviewLocation(window.location.pathname)) {
       return;
     }
     const stored = readStoredToken();
@@ -198,7 +199,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     setSessionVersionGetter(() => sessionVersionRef.current);
     setUnauthorizedHandler((failedToken: string, failedSessionVersion: number | null) => {
-      if (isVisualPreviewLocation(window.location.pathname)) return;
+      if (isPublicPortfolioDemoEnabled() || isVisualPreviewLocation(window.location.pathname)) return;
       if (
         activeTokenRef.current &&
         activeTokenRef.current === failedToken &&
@@ -248,6 +249,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const login = useCallback(
     async (credentials: LoginRequest): Promise<AuthUser> => {
+      if (isPublicPortfolioDemoEnabled()) {
+        throw new Error('Authentication is disabled in public portfolio demo mode.');
+      }
       // Advance generation BEFORE calling POST /auth/login so an earlier slow
       // login or concurrent logout strictly invalidates stale completions.
       const version = (sessionVersionRef.current += 1);
@@ -320,7 +324,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const syncRouteSession = useCallback(
     (pathname: string) => {
-      if (isVisualPreviewLocation(pathname)) {
+      if (isPublicPortfolioDemoEnabled() || isVisualPreviewLocation(pathname)) {
         return;
       }
 
@@ -361,6 +365,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const register = useCallback(
     async (payload: RegisterRequest): Promise<RegisterResponseData> => {
+      if (isPublicPortfolioDemoEnabled()) {
+        throw new Error('Registration is disabled in public portfolio demo mode.');
+      }
       // Does NOT auto-login or persist any token.
       return registerRequest(payload);
     },

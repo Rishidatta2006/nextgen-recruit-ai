@@ -3,6 +3,7 @@ import { FileCheck2, MessageSquareText, BarChart3, ShieldCheck } from 'lucide-re
 import { Navigation } from '../components/Navigation';
 import { Footer } from '../components/Footer';
 import { ParticleBackground } from '../components/ParticleBackground';
+import { isPublicPortfolioDemoEnabled } from '../lib/demoMode';
 import { StatusLabel } from '../components/applicant/StatusBadge';
 
 const samplePipeline = [
@@ -115,12 +116,12 @@ export default function Home() {
               <p className="text-base text-text-muted leading-relaxed max-w-[46ch]">
                 Manage job applications, review candidate qualifications, conduct structured interviews, and track hiring decisions in one platform.
               </p>
-              <div className="pt-1">
+              <div className="pt-1 flex flex-wrap items-center gap-3">
                 <Link
-                  to="/login"
+                  to={isPublicPortfolioDemoEnabled() ? '/__preview' : '/login'}
                   className="inline-flex items-center justify-center h-11 px-6 text-sm font-semibold rounded-lg bg-primary text-primary-fg hover:bg-primary-hover transition-colors whitespace-nowrap"
                 >
-                  Get started
+                  {isPublicPortfolioDemoEnabled() ? 'Explore Interactive Demo' : 'Get started'}
                 </Link>
               </div>
             </div>
@@ -299,7 +300,11 @@ export default function Home() {
                   <p className="text-sm text-text-muted leading-relaxed">{ws.description}</p>
                 </div>
                 <Link
-                  to={ws.to}
+                  to={
+                    isPublicPortfolioDemoEnabled() && ws.to.startsWith('/')
+                      ? `/__preview${ws.to}`
+                      : ws.to
+                  }
                   className="inline-flex items-center justify-center h-10 px-4 text-sm font-medium border border-border bg-surface text-text-main hover:bg-surface-hover rounded-lg transition-colors whitespace-nowrap shrink-0 w-fit"
                 >
                   {ws.action}
@@ -317,15 +322,17 @@ export default function Home() {
                 Ready to organize your hiring process?
               </h2>
               <p className="text-sm text-text-muted leading-relaxed">
-                Sign in or create an applicant or recruiter account to access NEXTGEN-RECRUIT.
+                {isPublicPortfolioDemoEnabled()
+                  ? 'Explore the interactive Applicant, Recruiter, and Admin portals using synthetic portfolio data.'
+                  : 'Sign in or create an applicant or recruiter account to access NEXTGEN-RECRUIT.'}
               </p>
             </div>
             <div className="shrink-0">
               <Link
-                to="/login"
+                to={isPublicPortfolioDemoEnabled() ? '/__preview' : '/login'}
                 className="inline-flex items-center justify-center h-11 px-6 text-sm font-semibold bg-primary text-primary-fg hover:bg-primary-hover rounded-lg transition-colors whitespace-nowrap"
               >
-                Get started
+                {isPublicPortfolioDemoEnabled() ? 'Explore Interactive Demo' : 'Get started'}
               </Link>
             </div>
           </div>

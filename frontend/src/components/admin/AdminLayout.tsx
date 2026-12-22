@@ -46,7 +46,8 @@ function buildAdminNavItems(basePath: string): PortalNavItem[] {
 
 // Statically gated preview modules — excluded completely from production bundles.
 const PreviewAdminBundle =
-  import.meta.env.DEV && import.meta.env.VITE_VISUAL_PREVIEW === 'true'
+  (import.meta.env.DEV && import.meta.env.VITE_VISUAL_PREVIEW === 'true') ||
+  import.meta.env.VITE_PUBLIC_PORTFOLIO_DEMO === 'true'
     ? lazy(async () => {
         const [
           dashMod,

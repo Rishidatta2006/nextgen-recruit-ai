@@ -6,18 +6,30 @@ import { AdminLayout } from '../components/admin/AdminLayout';
 import { Logo } from '../components/Logo';
 import { ThemeToggle } from '../components/ThemeToggle';
 import { ParticleBackground } from '../components/ParticleBackground';
+import { isPublicPortfolioDemoEnabled } from '../lib/demoMode';
 
 const PREVIEW_PREFIXES = ['/applicant/', '/recruiter/', '/admin/'];
 
 function PreviewBanner() {
+  const isPortfolioDemo = isPublicPortfolioDemoEnabled();
   return (
     <div
       role="status"
       className="mb-6 rounded-lg border border-warning/40 bg-warning/10 px-4 py-2.5 text-xs text-text-main flex flex-wrap items-center justify-between gap-3"
     >
       <span>
-        <strong>Development visual preview only:</strong> Displaying synthetic sample records.
-        This route is unauthenticated, excluded from production builds, and does not call backend APIs.
+        {isPortfolioDemo ? (
+          <>
+            <strong>Public Portfolio Demo (Synthetic Data):</strong> Interactive UI demonstration
+            with synthetic sample records. Read-only mode — no live backend, personal data collection,
+            authentication, or real database mutations.
+          </>
+        ) : (
+          <>
+            <strong>Development visual preview only:</strong> Displaying synthetic sample records.
+            This route is unauthenticated, excluded from production builds, and does not call backend APIs.
+          </>
+        )}
       </span>
       <Link
         to="/__preview"
@@ -63,10 +75,12 @@ function PreviewIndex() {
       <main className="flex-1 max-w-4xl w-full mx-auto px-4 sm:px-6 py-12 relative z-10">
         <PreviewBanner />
         <h1 className="text-2xl font-bold tracking-tight text-text-main">
-          Development Visual Preview
+          {isPublicPortfolioDemoEnabled() ? 'Interactive Portfolio Demo' : 'Development Visual Preview'}
         </h1>
         <p className="mt-2 text-sm text-text-muted">
-          Choose a workspace layout to inspect with synthetic data. Production routes remain strictly protected.
+          {isPublicPortfolioDemoEnabled()
+            ? 'Explore all three role-based portals with synthetic sample data. No live backend or account sign-in required.'
+            : 'Choose a workspace layout to inspect with synthetic data. Production routes remain strictly protected.'}
         </p>
         <div className="mt-8 border-t border-border divide-y divide-border">
           {portals.map((item) => (
@@ -90,8 +104,9 @@ function PreviewIndex() {
 }
 
 /**
- * Isolated development-only preview router mounted ONLY when
- * `import.meta.env.DEV && import.meta.env.VITE_VISUAL_PREVIEW === 'true'`.
+ * Isolated preview / portfolio-demo router mounted ONLY when
+ * `(import.meta.env.DEV && import.meta.env.VITE_VISUAL_PREVIEW === 'true')`
+ * or `import.meta.env.VITE_PUBLIC_PORTFOLIO_DEMO === 'true'`.
  * Never reads/writes AuthContext or calls backend mutation endpoints.
  */
 export default function PreviewRoutes() {
