@@ -1,0 +1,32 @@
+# ════════════════════════════════════════════════════════════════════════════════
+# NextGenRecruit Backend — Minimal Verified Production Runtime Dependencies
+# ════════════════════════════════════════════════════════════════════════════════
+# Grounded in the verified Python 3.12.8 environment (Step 12B).
+# Excludes optional ML/ATS (torch, sentence-transformers, numpy, scikit-learn,
+# pdfplumber), disabled audio/Whisper (faster-whisper, aiofiles), disabled
+# monitoring/queueing (celery, redis, slowapi), and test-only dependencies.
+#
+# Install: pip install --no-cache-dir -r requirements-core.txt
+# Full legacy/optional dev stack remains documented in requirements.txt.
+# ════════════════════════════════════════════════════════════════════════════════
+
+# Web framework & single-worker ASGI server
+fastapi==0.115.6
+uvicorn==0.34.3
+pydantic==2.14.4
+
+# Database (dual-schema MySQL 8 via SQLAlchemy + PyMySQL)
+SQLAlchemy==2.1.10
+PyMySQL==1.2.4
+cryptography==51.0.1
+
+# Authentication, hashing & multipart uploads
+python-jose[cryptography]==3.5.0
+passlib[bcrypt]==1.7.4
+bcrypt==4.0.1
+python-multipart==0.0.37
+email-validator==2.4.0
+
+# Environment & outbound HTTP client (optional Ollama/Judge0 providers)
+python-dotenv==1.2.4
+httpx==0.29.0

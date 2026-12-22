@@ -1,0 +1,121 @@
+# ════════════════════════════════════════════════════════════════════════════════
+# NextGenRecruit — Production Single-Host Docker Compose Configuration
+# ════════════════════════════════════════════════════════════════════════════════
+# Architecture:
+#   - Caddy (`web`) serves built Vite SPA assets with fallback, sets strict CSP
+#     and security headers, terminates TLS when SITE_ADDRESS is set, caps /api
+#     uploads at 6MB, and reverse-proxies /api/* (stripped) to backend:8000.
+#   - FastAPI (`backend`) runs single-worker Uvicorn with requirements-core.txt
+#     (non-root user, private network only, no published host port).
+#   - MySQL 8 (`mysql`) runs ONE instance with TWO logical schemas
+#     (`hiringdatabase` and `examdatabase`, private network only, no published port).
+#   - Redis is intentionally OMITTED (monitoring/Celery are disabled and core
+#     single-worker Uvicorn uses bounded in-process rate limiting).
+#
+# Required: copy `.env.example` -> `.env` and `backend/.env.example` ->
+# `backend/.env` with explicit strong secrets BEFORE running Compose.
+# Startup:  docker compose -f docker-compose.prod.yml up -d --build
+# ════════════════════════════════════════════════════════════════════════════════
+
+services:
+  mysql:
+    image: mysql:8.0
+    restart: unless-stopped
+    environment:
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?MYSQL_ROOT_PASSWORD is required}
+      MYSQL_DATABASE: ${MYSQL_HIRING_DB:-hiringdatabase}
+      MYSQL_CHARACTER_SET_SERVER: utf8mb4
+      MYSQL_COLLATION_SERVER: utf8mb4_unicode_ci
+    volumes:
+      - mysql_data:/var/lib/mysql
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          "mysqladmin ping -h 127.0.0.1 -u root -p\"$$MYSQL_ROOT_PASSWORD\" --silent",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
+    networks:
+      - internal
+
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    env_file:
+      - ./backend/.env
+    environment:
+      ENVIRONMENT: production
+      SECRET_KEY: ${SECRET_KEY:?SECRET_KEY (>=32 chars) is required}
+      DATABASE_URL: ${DATABASE_URL:?DATABASE_URL is required}
+      EXAM_DATABASE_URL: ${EXAM_DATABASE_URL:?EXAM_DATABASE_URL is required}
+      ALLOWED_ORIGINS: ${ALLOWED_ORIGINS:?ALLOWED_ORIGINS (exact https origin) is required}
+      ACCESS_TOKEN_EXPIRE_MINUTES: ${ACCESS_TOKEN_EXPIRE_MINUTES:-60}
+      SUPPORT_EMAIL: ${SUPPORT_EMAIL:-}
+      RESUME_STORAGE_DIR: /app/storage/resumes
+      TRUST_PROXY_HEADERS: "true"
+      # Exact static IP of the Caddy `web` service on the internal bridge network.
+      TRUSTED_PROXY_IPS: ${TRUSTED_PROXY_IPS:-172.28.0.10}
+      MAX_RATE_LIMIT_KEYS: ${MAX_RATE_LIMIT_KEYS:-10000}
+      # Fail-closed assessment guards — keep disabled until Stage 12+ gates pass.
+      ASSESSMENT_MCQ_ENABLED: "false"
+      ASSESSMENT_CODING_ENABLED: "false"
+      ASSESSMENT_AI_INTERVIEW_ENABLED: "false"
+    volumes:
+      - backend_storage:/app/storage
+    depends_on:
+      mysql:
+        condition: service_healthy
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import httpx; httpx.get('http://127.0.0.1:8000/health', timeout=5.0).raise_for_status()",
+        ]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
+    networks:
+      - internal
+
+  web:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+      args:
+        VITE_API_BASE_URL: /api
+    restart: unless-stopped
+    environment:
+      SITE_ADDRESS: ${SITE_ADDRESS:?SITE_ADDRESS (e.g. app.yourdomain.com or :80 for local test) is required}
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      backend:
+        condition: service_healthy
+    networks:
+      internal:
+        ipv4_address: 172.28.0.10
+
+volumes:
+  mysql_data:
+  backend_storage:
+  caddy_data:
+  caddy_config:
+
+networks:
+  internal:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 172.28.0.0/24

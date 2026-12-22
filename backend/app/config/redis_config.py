@@ -8,10 +8,27 @@ events are written directly to MySQL instead of buffered.
 
 import os
 import logging
+from urllib.parse import urlsplit
 
 logger = logging.getLogger(__name__)
 
 REDIS_URL = os.getenv("REDIS_URL", "redis://localhost:6379/0")
+
+
+def sanitize_redis_url(raw_url: str) -> str:
+    """Return a credential-free Redis endpoint description for safe logging."""
+    try:
+        parts = urlsplit(raw_url)
+        scheme = parts.scheme or "redis"
+        host = parts.hostname or "<unset-host>"
+        port = f":{parts.port}" if parts.port else ""
+        db_path = parts.path or ""
+        return f"{scheme}://{host}{port}{db_path}"
+    except Exception:
+        return "<unparseable-redis-target>"
+
+
+_SAFE_REDIS_TARGET = sanitize_redis_url(REDIS_URL)
 
 # Optional import — app still starts without redis installed
 try:
@@ -31,11 +48,14 @@ try:
             client.ping()
             return client
         except Exception as exc:
-            logger.warning(f"[Redis] Unavailable — falling back to direct DB writes. ({exc})")
+            logger.warning(
+                "[Redis] Unavailable (%s) — falling back to direct DB writes.",
+                type(exc).__name__,
+            )
             return None
 
     REDIS_AVAILABLE = True
-    logger.info(f"[Redis] Pool created → {REDIS_URL}")
+    logger.info("[Redis] Pool created -> %s", _SAFE_REDIS_TARGET)
 
 except ImportError:
     logger.warning("[Redis] redis package not installed — running in fallback mode.")

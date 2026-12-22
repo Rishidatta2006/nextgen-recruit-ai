@@ -13,6 +13,7 @@ Each call MUST produce questions that are:
 
 import random
 import logging
+import secrets
 from typing import List, Optional
 
 from app.config.interview_config import (
@@ -28,10 +29,15 @@ logger = logging.getLogger(__name__)
 
 def generate_meeting_link(application_id: int) -> str:
     """
-    Generates a Jitsi meeting link for the given application ID.
-    Format: https://meet.jit.si/Resspar_Interview_{application_id}
+    Generates a Jitsi meeting link with a random 128-bit token suffix to
+    prevent room enumeration for newly scheduled interviews.
+
+    NOTE: Public meet.jit.si links are NOT authenticated room admission.
+    Production deployments requiring strict room access control must adopt
+    self-hosted Jitsi with JWT auth or a token-gated video provider.
     """
-    return f"https://meet.jit.si/Resspar_Interview_{application_id}"
+    room_token = secrets.token_urlsafe(16)
+    return f"https://meet.jit.si/NextGenRecruit_{application_id}_{room_token}"
 
 
 def _parse_skills(raw_skills: Optional[str]) -> List[str]:

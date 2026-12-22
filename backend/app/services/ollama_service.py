@@ -150,6 +150,19 @@ def _clamp(val, lo: float = 0.0, hi: float = 100.0, default: float = 50.0) -> fl
         return default
 
 
+def _clamp_optional(val, lo: float = 0.0, hi: float = 100.0) -> Optional[float]:
+    """Safely clamp a numeric value to [lo, hi], returning None when unavailable."""
+    if val is None or isinstance(val, bool):
+        return None
+    try:
+        num = float(val)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(num):
+        return None
+    return max(lo, min(hi, num))
+
+
 def _time_for_difficulty(difficulty: str) -> int:
     """Return per-question time budget in seconds."""
     return {
@@ -236,9 +249,12 @@ def generate_question_pool(
             difficulty = str(q.get("difficulty", "medium")).lower()
             if difficulty not in {"simple", "medium", "complex"}:
                 difficulty = "medium"
+            question_type = str(q.get("question_type", "technical")).strip()
+            if question_type.lower() == "authenticity_check":
+                continue
             pool.append({
                 "question":      text,
-                "question_type": str(q.get("question_type", "technical")),
+                "question_type": question_type or "technical",
                 "difficulty":    difficulty,
                 "time_allowed_s": _time_for_difficulty(difficulty),
                 "topic_area":    str(q.get("topic_area", "")),
@@ -246,11 +262,7 @@ def generate_question_pool(
             seen.append(text)
 
         if len(pool) >= 5:
-            # Inject domain traps
-            traps = _generate_domain_traps(job_title, skills)
-            pool.extend(traps)
-            
-            logger.info("[OLLAMA] Question pool generated — %d questions (from %d raw, + %d traps)", len(pool), len(raw_pool), len(traps))
+            logger.info("[OLLAMA] Question pool generated — %d questions (from %d raw)", len(pool), len(raw_pool))
             return pool
 
     logger.warning("[OLLAMA] Pool generation failed or too small — using fallback pool")
@@ -258,32 +270,8 @@ def generate_question_pool(
 
 
 def _generate_domain_traps(job_title: str, skills: str) -> list[dict]:
-    """Generate authenticity_check questions designed to trap AI or overconfident candidates."""
-    prompt = (
-        f"Generate 3 domain-trap questions for a {job_title} role with skills in {skills}. "
-        "These questions MUST look highly relevant and technical, but contain a false premise, "
-        "mix unrelated concepts, or test whether the candidate blindly answers vs identifies the flaw. "
-        "The correct answer is for the candidate to: identify the incorrect assumption, say 'I'm not sure', "
-        "or explain the mismatch. Return JSON exactly in this format: {{\"questions\": [{{\"question\": \"...\", \"topic_area\": \"...\"}}]}}"
-    )
-    
-    raw = _call_ollama_with_retry(prompt)
-    data = _extract_json_safe(raw)
-    
-    traps = []
-    if data and isinstance(data.get("questions"), list):
-        for q in data["questions"]:
-            if not isinstance(q, dict): continue
-            text = str(q.get("question", "")).strip()
-            if not text or len(text) < 10: continue
-            traps.append({
-                "question":      text,
-                "question_type": "authenticity_check",
-                "difficulty":    "complex",
-                "time_allowed_s": 90,
-                "topic_area":    str(q.get("topic_area", "domain trap")),
-            })
-    return traps
+    """Disabled: false-premise trap questions are not permitted in candidate interviews."""
+    return []
 
 
 def _fallback_pool(job_title: str, skills: str) -> list[dict]:
@@ -316,7 +304,7 @@ def _fallback_pool(job_title: str, skills: str) -> list[dict]:
 def select_next_question(
     pool: list[dict],
     asked_questions: list[str],
-    last_score: float,
+    last_score: Optional[float] = None,
     last_weakness: str = "",
     question_number: int = 2,
     max_questions: int = 20,
@@ -325,21 +313,23 @@ def select_next_question(
 ) -> Optional[dict]:
     """
     Select the best next question from the pool.
-    Filters out already-asked questions, then applies adaptive scoring.
+    Filters out already-asked questions and disabled trap questions.
     Returns a question dict or None if pool is exhausted.
     """
-    # Filter available (not yet asked or semantically close)
+    # Filter available (not yet asked or semantically close, and never trap questions)
     available = [
         q for q in pool
-        if not _is_duplicate(q["question"], asked_questions)
+        if isinstance(q, dict)
+        and str(q.get("question_type", "")).lower() != "authenticity_check"
+        and not _is_duplicate(q["question"], asked_questions)
     ]
 
     if not available:
         logger.warning("[OLLAMA] Question pool exhausted — no available questions")
         return None
 
-    # Try Ollama-guided selection if pool is large enough
-    if len(available) >= 3:
+    # Try Ollama-guided selection only when pool is large enough and a real score exists
+    if len(available) >= 3 and last_score is not None:
         available_text = "\n".join(
             f"{i}. [{q['difficulty'].upper()}][{q['question_type']}] {q['question']}"
             for i, q in enumerate(available[:15])  # cap to 15 for prompt length
@@ -384,28 +374,34 @@ def select_next_question(
 
 def _rule_based_select(
     available: list[dict],
-    last_score: float,
+    last_score: Optional[float] = None,
     asked_questions: list[str] | None = None,
 ) -> Optional[dict]:
-    """Rule-based question selection when Ollama fails. Skips duplicates."""
-    if not available:
+    """Rule-based question selection when Ollama is unavailable. Skips duplicates and traps."""
+    safe_available = [
+        q for q in available
+        if isinstance(q, dict)
+        and str(q.get("question_type", "")).lower() != "authenticity_check"
+    ]
+    if not safe_available:
         return None
 
     asked = asked_questions or []
 
     # Filter out any duplicates first
-    candidates = [q for q in available if not _is_duplicate(q["question"], asked)]
+    candidates = [q for q in safe_available if not _is_duplicate(q["question"], asked)]
     if not candidates:
-        candidates = available  # last resort: return something even if similar
+        return None
 
-    if last_score < 40:
-        simple = [q for q in candidates if q["difficulty"] == "simple"]
-        if simple:
-            return simple[0]
-    elif last_score > 75:
-        complex_q = [q for q in candidates if q["difficulty"] == "complex"]
-        if complex_q:
-            return complex_q[0]
+    if last_score is not None:
+        if last_score < 40:
+            simple = [q for q in candidates if q["difficulty"] == "simple"]
+            if simple:
+                return simple[0]
+        elif last_score > 75:
+            complex_q = [q for q in candidates if q["difficulty"] == "complex"]
+            if complex_q:
+                return complex_q[0]
 
     # Default: next available medium, else first candidate
     medium = [q for q in candidates if q["difficulty"] == "medium"]
@@ -432,43 +428,49 @@ def evaluate_answer(
     behavioral_signals: str = "",
 ) -> dict:
     """
-    Evaluate a candidate's spoken answer — v3.0 enhanced.
+    Evaluate a candidate's text answer via optional Ollama assistance.
 
-    Returns evaluation dict with 6 scores + feedback.
-    Never returns default 50 for all values — computes real scores from transcript.
+    Never fabricates fallback scores or converts AI outages into candidate penalties.
+    Preserves legitimate 0.0 scores and returns None for unavailable metrics.
     """
-    # Compute baseline from transcript even before calling Ollama
-    baseline = _compute_baseline_score(transcript, word_count, answer_duration_s, time_allowed_s)
+    del behavioral_signals  # Behavioral/surveillance signals are disabled.
 
-    _DEFAULT = {
-        "score":             baseline,
-        "confidence_score":  baseline,
-        "skill_match_score": max(10.0, baseline - 10),
-        "clarity_score":     baseline,
-        "reasoning_score":   max(10.0, baseline - 5),
-        "consistency_score": 50.0,
+    unavailable = {
+        "evaluation_available": False,
+        "score":             None,
+        "confidence_score":  None,
+        "skill_match_score": None,
+        "clarity_score":     None,
+        "reasoning_score":   None,
+        "consistency_score": None,
         "behavioral_risk_flag": False,
-        "feedback": _generate_fallback_feedback(transcript, word_count),
-        "strength": _infer_strength(transcript, word_count),
-        "weakness": _infer_weakness(transcript, word_count, time_allowed_s, answer_duration_s),
+        "feedback": (
+            "Answer recorded. Automated AI evaluation is currently unavailable; "
+            "a human recruiter will review this response."
+        ),
+        "strength": "",
+        "weakness": "",
     }
 
-    if not transcript or len(transcript.strip()) < 5:
-        logger.warning("[OLLAMA] Transcript too short — returning minimal evaluation")
-        return {**_DEFAULT, "score": 10.0, "confidence_score": 10.0,
-                "feedback": "No substantial spoken answer was detected for this question.",
-                "weakness": "No answer provided"}
+    if not transcript or not transcript.strip():
+        logger.warning("[OLLAMA] Empty text answer — skipping AI evaluation")
+        return {
+            **unavailable,
+            "feedback": "No text answer was provided for this question.",
+        }
 
-    extra_instruction = ""
-    if question_type == "authenticity_check":
-        extra_instruction = "CRITICAL: This is an authenticity trap question containing a false premise or mixing unrelated concepts. Reward the candidate highly if they point out the error or express honest uncertainty. Penalize them heavily if they confidently answer the flawed question as if it were correct."
+    safe_question_type = (
+        "technical"
+        if str(question_type or "").lower() == "authenticity_check"
+        else str(question_type or "technical")
+    )
 
     prompt = EVALUATE_ANSWER_PROMPT.format(
         job_title=job_title or "Software Engineer",
         skills=skills or "software development",
         question_number=question_number,
         max_questions=max_questions,
-        question_type=f"{question_type}. {extra_instruction}",
+        question_type=safe_question_type,
         question_difficulty=question_difficulty,
         question=question,
         transcript=transcript,
@@ -476,27 +478,57 @@ def evaluate_answer(
         answer_duration_s=round(answer_duration_s, 1),
         time_allowed_s=time_allowed_s,
         prior_context=prior_context or "No prior answers yet — first question.",
-        behavioral_signals=behavioral_signals or "No behavioral data available.",
+        behavioral_signals="Not collected (text-only interview).",
     )
 
-    raw = _call_ollama_with_retry(prompt)
-    data = _extract_json_safe(raw)
+    try:
+        raw = _call_ollama_with_retry(prompt)
+        data = _extract_json_safe(raw)
+    except Exception as exc:
+        logger.warning("[OLLAMA] evaluate_answer failed: %s — returning unavailable evaluation", exc)
+        return unavailable
 
-    if not data:
-        logger.warning("[OLLAMA] evaluate_answer JSON failed — using computed defaults (not 50s)")
-        return _DEFAULT
+    if not isinstance(data, dict) or not data:
+        logger.warning("[OLLAMA] evaluate_answer JSON unavailable — returning None scores")
+        return unavailable
+
+    score = _clamp_optional(data.get("score"))
+    confidence_score = _clamp_optional(data.get("confidence_score"))
+    skill_match_score = _clamp_optional(data.get("skill_match_score"))
+    clarity_score = _clamp_optional(data.get("clarity_score"))
+    reasoning_score = _clamp_optional(data.get("reasoning_score"))
+    consistency_score = _clamp_optional(data.get("consistency_score"))
+    evaluation_available = any(
+        val is not None
+        for val in (
+            score,
+            confidence_score,
+            skill_match_score,
+            clarity_score,
+            reasoning_score,
+            consistency_score,
+        )
+    )
+
+    raw_feedback = data.get("feedback")
+    feedback = (
+        str(raw_feedback).strip()[:1000]
+        if raw_feedback is not None and str(raw_feedback).strip()
+        else unavailable["feedback"]
+    )
 
     return {
-        "score":              _clamp(data.get("score"),              default=baseline),
-        "confidence_score":   _clamp(data.get("confidence_score"),   default=baseline),
-        "skill_match_score":  _clamp(data.get("skill_match_score"),  default=max(10.0, baseline - 10)),
-        "clarity_score":      _clamp(data.get("clarity_score"),      default=baseline),
-        "reasoning_score":    _clamp(data.get("reasoning_score"),    default=max(10.0, baseline - 5)),
-        "consistency_score":  _clamp(data.get("consistency_score"),  default=50.0),
-        "behavioral_risk_flag": bool(data.get("behavioral_risk_flag", False)),
-        "feedback":  str(data.get("feedback", _DEFAULT["feedback"]))[:1000],
-        "strength":  str(data.get("strength", _DEFAULT["strength"]))[:500],
-        "weakness":  str(data.get("weakness", _DEFAULT["weakness"]))[:500],
+        "evaluation_available": evaluation_available,
+        "score":                score,
+        "confidence_score":     confidence_score,
+        "skill_match_score":    skill_match_score,
+        "clarity_score":        clarity_score,
+        "reasoning_score":      reasoning_score,
+        "consistency_score":    consistency_score,
+        "behavioral_risk_flag": False,
+        "feedback":             feedback,
+        "strength":             str(data.get("strength", "") or "")[:500],
+        "weakness":             str(data.get("weakness", "") or "")[:500],
     }
 
 

@@ -1,10 +1,10 @@
 """
 routes/dashboard.py
 --------------------
-Dashboard endpoints for applicants and recruiters.
+Recruiter dashboard endpoint.
 
-Performance optimisation: N+1 queries replaced with batched IN-clause queries
-and in-memory lookups (ACTION 1.5 fix).
+Note: Shadowed duplicate GET /applicant/applications handler removed;
+GET /applicant/applications is served canonically by routes/applicant.py.
 """
 
 import logging
@@ -13,118 +13,18 @@ from sqlalchemy.orm import Session
 
 from app.database import get_db
 from app.models.user import User
-from app.models.applicant import ApplicantProfile
 from app.models.recruiter import RecruiterProfile
 from app.models.job import Job
 from app.models.application import Application
-from app.models.exam import ExamSession
-from app.models.result import ExamResult
-from app.models.interview import Interview
+from app.utils.application_status import (
+    load_latest_application_records,
+    resolve_application_outcome,
+)
 from app.utils.security import get_current_user
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter(tags=["Dashboard"])
-
-
-@router.get("/applicant/applications")
-def applicant_dashboard(
-    db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
-):
-    """
-    Applicant views all their applications and full pipeline progress.
-    Returns: job_title, ATS_score, exam_score, shortlisted,
-             interview_status, interview_meeting_link, final_result.
-
-    N+1 FIX: All sub-entity lookups are now batched via IN queries
-              rather than one DB query per application row.
-    """
-    if current_user.role != "applicant":
-        raise HTTPException(status_code=403, detail="Only applicants can access this dashboard")
-
-    applicant_profile = db.query(ApplicantProfile).filter(
-        ApplicantProfile.user_id == current_user.user_id
-    ).first()
-
-    if not applicant_profile:
-        raise HTTPException(status_code=404, detail="Applicant profile not found")
-
-    applications = db.query(Application).filter(
-        Application.applicant_id == applicant_profile.applicant_id
-    ).all()
-
-    if not applications:
-        return {"applicant_name": current_user.name, "total_applications": 0, "applications": []}
-
-    app_ids = [a.application_id for a in applications]
-    job_ids = list({a.job_id for a in applications})
-
-    # ── Batch queries (replaces N+1 per-row queries) ──────────────────────────
-    jobs_map: dict = {
-        j.job_id: j
-        for j in db.query(Job).filter(Job.job_id.in_(job_ids)).all()
-    }
-
-    sessions_map: dict = {
-        s.application_id: s
-        for s in db.query(ExamSession).filter(ExamSession.application_id.in_(app_ids)).all()
-    }
-
-    session_ids = [s.exam_id for s in sessions_map.values()]
-    results_map: dict = {}
-    if session_ids:
-        results_map = {
-            r.exam_id: r
-            for r in db.query(ExamResult).filter(ExamResult.exam_id.in_(session_ids)).all()
-        }
-
-    interviews_map: dict = {
-        i.application_id: i
-        for i in db.query(Interview).filter(Interview.application_id.in_(app_ids)).all()
-    }
-
-    # ── Assemble response from in-memory maps (zero additional DB calls) ──────
-    result_list = []
-    for app in applications:
-        job = jobs_map.get(app.job_id)
-        job_title = job.title if job else "Unknown"
-
-        exam_score = exam_percentage = final_result = None
-        shortlisted = False
-
-        session = sessions_map.get(app.application_id)
-        if session:
-            exam_result = results_map.get(session.exam_id)
-            if exam_result:
-                exam_score = exam_result.score
-                exam_percentage = exam_result.percentage
-                shortlisted = exam_result.shortlisted
-                final_result = exam_result.interview_decision
-
-        interview = interviews_map.get(app.application_id)
-        interview_status = interview.status if interview else None
-        interview_meeting_link = interview.meeting_link if interview else None
-
-        result_list.append({
-            "application_id": app.application_id,
-            "job_title": job_title,
-            "ATS_score": app.ats_score,
-            "application_status": app.eligibility_status,
-            "exam_score": exam_score,
-            "exam_percentage": exam_percentage,
-            "shortlisted": shortlisted,
-            "recruiter_decision": app.recruiter_decision,
-            "interview_status": interview_status,
-            "interview_meeting_link": interview_meeting_link,
-            "final_result": final_result,
-        })
-
-    return {
-        "applicant_name": current_user.name,
-        "total_applications": len(result_list),
-        "applications": result_list,
-    }
 
 
 @router.get("/recruiter/dashboard")
@@ -135,18 +35,54 @@ def recruiter_dashboard(
     """
     Recruiter views aggregated analytics for all their job postings.
 
-    N+1 FIX: All sub-entity lookups now use batched IN queries
-              instead of per-application queries in a loop.
+    Uses batched IN queries and deterministic per-application deduplication
+    matching GET /applicant/dashboard (counts final decisions even when no
+    ExamResult row exists, and counts only active scheduled latest interviews).
+
+    Important metric semantics:
+      - `shortlisted_candidates`, `interviews_scheduled`, and `selected_candidates`
+        preserve historical milestone/active definitions and MAY OVERLAP (e.g. a
+        candidate can be both shortlisted and currently scheduled or selected).
+      - `stage_counts` is mutually exclusive (derived from resolve_application_outcome)
+        and always sums exactly to `total_applicants`.
+      - `job_status_counts` is mutually exclusive and always sums exactly to
+        `total_jobs_posted`.
+      - Recruiters without a company profile receive HTTP 200 with zeroed counts
+        and `has_profile: false`.
     """
     if current_user.role != "recruiter":
         raise HTTPException(status_code=403, detail="Only recruiters can access this dashboard")
+
+    empty_stage_counts = {
+        "Pending": 0,
+        "ATS Passed": 0,
+        "Shortlisted": 0,
+        "Selected": 0,
+        "Rejected": 0,
+    }
+    empty_job_status_counts = {
+        "Pending Approval": 0,
+        "Approved": 0,
+        "Rejected": 0,
+        "Closed": 0,
+    }
 
     recruiter_profile = db.query(RecruiterProfile).filter(
         RecruiterProfile.user_id == current_user.user_id
     ).first()
 
     if not recruiter_profile:
-        raise HTTPException(status_code=404, detail="Recruiter profile not found")
+        return {
+            "has_profile": False,
+            "recruiter_name": current_user.name,
+            "total_jobs_posted": 0,
+            "total_applicants": 0,
+            "shortlisted_candidates": 0,
+            "interviews_scheduled": 0,
+            "selected_candidates": 0,
+            "stage_counts": empty_stage_counts,
+            "job_status_counts": empty_job_status_counts,
+        }
 
     jobs = db.query(Job).filter(
         Job.recruiter_id == recruiter_profile.recruiter_id
@@ -155,14 +91,28 @@ def recruiter_dashboard(
     total_jobs_posted = len(jobs)
     job_ids = [j.job_id for j in jobs]
 
+    job_status_map = {
+        0: "Pending Approval",
+        1: "Approved",
+        2: "Rejected",
+        3: "Closed",
+    }
+    job_status_counts = dict(empty_job_status_counts)
+    for job in jobs:
+        label = job_status_map.get(job.status, "Unknown")
+        job_status_counts[label] = job_status_counts.get(label, 0) + 1
+
     if not job_ids:
         return {
+            "has_profile": True,
             "recruiter_name": current_user.name,
             "total_jobs_posted": 0,
             "total_applicants": 0,
             "shortlisted_candidates": 0,
             "interviews_scheduled": 0,
             "selected_candidates": 0,
+            "stage_counts": empty_stage_counts,
+            "job_status_counts": job_status_counts,
         }
 
     applications = db.query(Application).filter(
@@ -174,46 +124,44 @@ def recruiter_dashboard(
 
     if not app_ids:
         return {
+            "has_profile": True,
             "recruiter_name": current_user.name,
             "total_jobs_posted": total_jobs_posted,
             "total_applicants": 0,
             "shortlisted_candidates": 0,
             "interviews_scheduled": 0,
             "selected_candidates": 0,
+            "stage_counts": empty_stage_counts,
+            "job_status_counts": job_status_counts,
         }
 
-    # ── Batch queries ─────────────────────────────────────────────────────────
-    sessions_map: dict = {
-        s.application_id: s
-        for s in db.query(ExamSession).filter(ExamSession.application_id.in_(app_ids)).all()
-    }
+    # ── Batch queries (keep latest session/result/interview per application) ──
+    sessions_map, results_map, latest_interviews_map = load_latest_application_records(
+        db, app_ids
+    )
 
-    session_ids = [s.exam_id for s in sessions_map.values()]
-    results_map: dict = {}
-    if session_ids:
-        results_map = {
-            r.exam_id: r
-            for r in db.query(ExamResult).filter(ExamResult.exam_id.in_(session_ids)).all()
-        }
-
-    # Count interviews via a single query
-    interviews_scheduled = db.query(Interview).filter(
-        Interview.application_id.in_(app_ids)
-    ).count()
-
-    # ── Tally from in-memory maps ─────────────────────────────────────────────
+    # ── Deduplicated per-application tally ────────────────────────────────────
     shortlisted_count = 0
+    interviews_scheduled = 0
     selected_count = 0
+    stage_counts = dict(empty_stage_counts)
 
     for app in applications:
         session = sessions_map.get(app.application_id)
-        if session:
-            result = results_map.get(session.exam_id)
-            if result:
-                if result.shortlisted:
-                    shortlisted_count += 1
-                if result.interview_decision == "selected":
-                    selected_count += 1
+        result = results_map.get(session.exam_id) if session else None
+        latest_iv = latest_interviews_map.get(app.application_id)
+        outcome = resolve_application_outcome(app, result, latest_iv)
+
+        stage_counts[outcome.status_label] = stage_counts.get(outcome.status_label, 0) + 1
+
+        if outcome.is_shortlisted:
+            shortlisted_count += 1
+
+        if outcome.final_outcome == "selected":
+            selected_count += 1
+
+        if outcome.interview_scheduled:
+            interviews_scheduled += 1
 
     logger.info(
         "[DASHBOARD] Recruiter %d — jobs=%d | applicants=%d | shortlisted=%d | "
@@ -223,10 +171,13 @@ def recruiter_dashboard(
     )
 
     return {
+        "has_profile": True,
         "recruiter_name": current_user.name,
         "total_jobs_posted": total_jobs_posted,
         "total_applicants": total_applicants,
         "shortlisted_candidates": shortlisted_count,
         "interviews_scheduled": interviews_scheduled,
         "selected_candidates": selected_count,
+        "stage_counts": stage_counts,
+        "job_status_counts": job_status_counts,
     }

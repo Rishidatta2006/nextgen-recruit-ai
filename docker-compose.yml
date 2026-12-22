@@ -1,42 +1,37 @@
 # ════════════════════════════════════════════════════════════════════════════
-# NextGenRecruit — docker-compose.yml (Development + Staging)
+# NextGenRecruit — RETIRED LEGACY DEVELOPMENT COMPOSE FILE (DO NOT USE IN PROD)
 # ════════════════════════════════════════════════════════════════════════════
 #
-# Services:
-#   backend   — FastAPI application
-#   frontend  — Vite dev server (dev only) / nginx (staging)
-#   mysql     — MySQL 8.0 database
-#   redis     — Redis cache / Celery broker
+# DEPRECATION / SAFETY NOTICE:
+#   This legacy file is RETAINED FOR REFERENCE ONLY and must NOT be deployed.
+#   Unsafe characteristics of this legacy definition:
+#     - Exposes MySQL (3306) and Redis (6379) directly to host interfaces
+#     - Contains fallback `changeme_*` credentials
+#     - Runs the Vite development server (`npm run dev`) instead of static build
+#     - Lacks HTTPS/TLS termination, reverse-proxy CSP headers, and body caps
 #
-# Quick start:
-#   cp backend/.env.example backend/.env   # fill in values
-#   docker-compose up --build
-#
-# Production:
-#   docker-compose -f docker-compose.yml -f docker-compose.prod.yml up -d
+# Use `docker-compose.prod.yml` for containerized single-host deployments, or run
+# the verified local dev stack directly against your local MySQL 8 schemas
+# initialized via `backend/scripts/init_db.py`.
 # ════════════════════════════════════════════════════════════════════════════
-
-version: "3.9"
 
 services:
 
-  # ── MySQL Database ──────────────────────────────────────────────────────────
+  # ── MySQL Database (legacy dev-only — binds loopback only) ──────────────────
   mysql:
     image: mysql:8.0
-    container_name: nextgenrecruit-mysql
+    container_name: nextgenrecruit-mysql-legacy
+    profiles: ["legacy-dev"]
     restart: unless-stopped
     environment:
-      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:-changeme_root_password}
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?Set MYSQL_ROOT_PASSWORD in .env}
       MYSQL_DATABASE: hiringdatabase
-      MYSQL_USER: ${MYSQL_USER:-nextgenrecruit}
-      MYSQL_PASSWORD: ${MYSQL_PASSWORD:-changeme_app_password}
     volumes:
       - mysql_data:/var/lib/mysql
-      - ./backend/scripts/init_databases.sql:/docker-entrypoint-initdb.d/01_init.sql:ro
     ports:
-      - "3306:3306"
+      - "127.0.0.1:3306:3306"
     healthcheck:
-      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-u", "root", "-p${MYSQL_ROOT_PASSWORD:-changeme_root_password}"]
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -u root -p\"$$MYSQL_ROOT_PASSWORD\" --silent"]
       interval: 10s
       timeout: 5s
       retries: 10
@@ -44,85 +39,51 @@ services:
     networks:
       - nextgenrecruit
 
-  # ── Redis ───────────────────────────────────────────────────────────────────
-  redis:
-    image: redis:7-alpine
-    container_name: nextgenrecruit-redis
-    restart: unless-stopped
-    command: redis-server --requirepass ${REDIS_PASSWORD:-changeme_redis_password}
-    volumes:
-      - redis_data:/data
-    ports:
-      - "6379:6379"
-    healthcheck:
-      test: ["CMD", "redis-cli", "-a", "${REDIS_PASSWORD:-changeme_redis_password}", "ping"]
-      interval: 10s
-      timeout: 5s
-      retries: 5
-    networks:
-      - nextgenrecruit
-
-  # ── Backend API ─────────────────────────────────────────────────────────────
+  # ── Backend API (legacy dev-only) ───────────────────────────────────────────
   backend:
     build:
       context: ./backend
       dockerfile: Dockerfile
-    container_name: nextgenrecruit-backend
+    container_name: nextgenrecruit-backend-legacy
+    profiles: ["legacy-dev"]
     restart: unless-stopped
     env_file:
       - ./backend/.env
-    environment:
-      # Override database URLs to point to Docker service names
-      DATABASE_URL: mysql+pymysql://${MYSQL_USER:-nextgenrecruit}:${MYSQL_PASSWORD:-changeme_app_password}@mysql/hiringdatabase
-      EXAM_DATABASE_URL: mysql+pymysql://${MYSQL_USER:-nextgenrecruit}:${MYSQL_PASSWORD:-changeme_app_password}@mysql/examdatabase
-      REDIS_URL: redis://:${REDIS_PASSWORD:-changeme_redis_password}@redis:6379/0
-      ALLOWED_ORIGINS: "http://localhost:5173,http://localhost:3000"
     volumes:
       - backend_storage:/app/storage
     ports:
-      - "8000:8000"
+      - "127.0.0.1:8000:8000"
     depends_on:
       mysql:
         condition: service_healthy
-      redis:
-        condition: service_healthy
-    healthcheck:
-      test: ["CMD", "python", "-c", "import httpx; httpx.get('http://localhost:8000/health').raise_for_status()"]
-      interval: 30s
-      timeout: 10s
-      retries: 3
-      start_period: 60s
     networks:
       - nextgenrecruit
 
-  # ── Frontend (development Vite server) ─────────────────────────────────────
+  # ── Frontend (legacy Vite dev server) ───────────────────────────────────────
   frontend:
     image: node:20-alpine
-    container_name: nextgenrecruit-frontend
+    container_name: nextgenrecruit-frontend-legacy
+    profiles: ["legacy-dev"]
     working_dir: /app
     volumes:
       - ./frontend:/app
       - /app/node_modules
     environment:
-      VITE_API_BASE_URL: http://localhost:8000
+      VITE_API_BASE_URL: /api
     ports:
-      - "5173:5173"
-    command: sh -c "npm install && npm run dev -- --host 0.0.0.0"
+      - "127.0.0.1:5173:5173"
+    command: sh -c "npm ci && npm run dev -- --host 127.0.0.1"
     depends_on:
       - backend
     networks:
       - nextgenrecruit
 
-# ── Volumes ────────────────────────────────────────────────────────────────────
 volumes:
   mysql_data:
-    driver: local
-  redis_data:
     driver: local
   backend_storage:
     driver: local
 
-# ── Networks ───────────────────────────────────────────────────────────────────
 networks:
   nextgenrecruit:
     driver: bridge

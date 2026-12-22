@@ -33,7 +33,9 @@ MSG_NOT_ELIGIBLE: str = (
     "Please update your skills and experience and try other openings."
 )
 
-# ── Storage paths (relative to backend/ working directory) ─────────────────
-RESUME_STORAGE_DIR: str   = "storage/resumes"
-SELECTED_RESUMES_DIR: str = "storage/selected_resumes"
-REJECTED_RESUMES_DIR: str = "storage/rejected_resumes"
+import os
+
+# ── Storage paths (relative to backend/ working directory unless overridden) ─
+RESUME_STORAGE_DIR: str   = os.environ.get("RESUME_STORAGE_DIR", "storage/resumes").strip() or "storage/resumes"
+SELECTED_RESUMES_DIR: str = os.environ.get("SELECTED_RESUMES_DIR", "storage/selected_resumes").strip() or "storage/selected_resumes"
+REJECTED_RESUMES_DIR: str = os.environ.get("REJECTED_RESUMES_DIR", "storage/rejected_resumes").strip() or "storage/rejected_resumes"

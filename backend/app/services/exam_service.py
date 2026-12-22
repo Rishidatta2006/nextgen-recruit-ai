@@ -19,7 +19,8 @@ from typing import List, Optional
 from sqlalchemy.orm import Session
 from sqlalchemy import or_
 
-from app.models.question_bank import QuestionBank, DifficultyLevel, ValidationStatus
+from app.models.question_bank import QuestionBank, DifficultyLevel, QuestionType, ValidationStatus
+from app.schemas.question_schema import validate_stored_mcq_question
 from app.config.ats_config import EXAM_PASS_THRESHOLD
 
 logger = logging.getLogger(__name__)
@@ -28,6 +29,7 @@ logger = logging.getLogger(__name__)
 EASY_COUNT   = 2
 MEDIUM_COUNT = 4
 HARD_COUNT   = 2
+TOTAL_EXAM_QUESTIONS = EASY_COUNT + MEDIUM_COUNT + HARD_COUNT
 
 # ─── Skill synonym map ────────────────────────────────────────────────────────
 # Keys: lowercased fragments from job descriptions / required_skills CSV
@@ -200,6 +202,24 @@ def extract_role_skills(job_title: str) -> List[str]:
 
 # ─── Internal DB helpers ─────────────────────────────────────────────────────
 
+def _escape_like(value: str) -> str:
+    """Escape SQL LIKE wildcard characters so skill tags match literally."""
+    return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
+def _is_valid_approved_mcq(question: QuestionBank) -> bool:
+    """Return True only for approved MCQ rows passing stored-content validation."""
+    raw_status = question.validation_status
+    status_val = raw_status.value if hasattr(raw_status, "value") else raw_status
+    if status_val != ValidationStatus.approved.value:
+        return False
+    raw_type = question.question_type
+    type_val = raw_type.value if hasattr(raw_type, "value") else raw_type
+    if type_val != QuestionType.MCQ.value:
+        return False
+    return validate_stored_mcq_question(question) is None
+
+
 def _fetch_by_difficulty_and_tags(
     exam_db: Session,
     tags: List[str],
@@ -207,37 +227,52 @@ def _fetch_by_difficulty_and_tags(
     applicant_id: int = 0,
 ) -> List[QuestionBank]:
     """
-    Fetch approved questions matching ANY of the tags (case-insensitive) for
-    the given difficulty. Uses ilike for each tag to avoid case-mismatch failures.
+    Fetch approved, valid MCQ questions matching ANY tag literally
+    (case-insensitive, SQL LIKE wildcards escaped) for the given difficulty.
     """
-    if not tags:
+    cleaned_tags = [t.strip() for t in tags if isinstance(t, str) and t.strip()]
+    if not cleaned_tags:
         return []
 
-    # Build OR condition with ilike for each tag
     ilike_conditions = [
-        QuestionBank.skill_tag.ilike(tag) for tag in tags
+        QuestionBank.skill_tag.ilike(_escape_like(tag), escape="\\")
+        for tag in cleaned_tags
     ]
 
-    results = (
+    rows = (
         exam_db.query(QuestionBank)
         .filter(
             or_(*ilike_conditions),
             QuestionBank.validation_status == ValidationStatus.approved,
-            QuestionBank.difficulty_level  == difficulty_enum,
+            QuestionBank.question_type == QuestionType.MCQ,
+            QuestionBank.difficulty_level == difficulty_enum,
         )
         .all()
     )
+    results = [q for q in rows if _is_valid_approved_mcq(q)]
 
     logger.debug(
         "[EXAM-SERVICE] ilike query — difficulty=%s | tags=%s | pool_size=%d | applicant_id=%d",
-        difficulty_enum.value, tags[:5], len(results), applicant_id,
+        difficulty_enum.value, cleaned_tags[:5], len(results), applicant_id,
     )
     return results
 
 
-def _safe_sample(pool: List[QuestionBank], n: int) -> List[QuestionBank]:
-    """Random sample up to n items from pool (no error if pool < n)."""
-    return random.sample(pool, min(n, len(pool)))
+def _safe_sample(
+    pool: List[QuestionBank],
+    n: int,
+    exclude_ids: Optional[set[int]] = None,
+) -> List[QuestionBank]:
+    """Random sample up to n unique items from pool excluding already-selected IDs."""
+    if n <= 0:
+        return []
+    seen: set[int] = set(exclude_ids or ())
+    eligible: List[QuestionBank] = []
+    for q in pool:
+        if q.question_id not in seen:
+            seen.add(q.question_id)
+            eligible.append(q)
+    return random.sample(eligible, min(n, len(eligible)))
 
 
 # ─── Main public function ─────────────────────────────────────────────────────
@@ -249,118 +284,105 @@ def get_questions_for_exam(
     job_title: str = "",
 ) -> List[QuestionBank]:
     """
-    [DB-DRIVEN v2] Randomly select questions from `question_bank` in examdatabase.
+    Randomly select TOTAL_EXAM_QUESTIONS unique, approved, valid MCQ questions.
 
-    Selection tiers (stops at first tier with enough questions):
-      Tier 1 — exact skill match (original skills list, ilike)
+    Every tier strictly restricts to approved, valid MCQ questions and escapes
+    SQL LIKE wildcards. Priority order:
+      Tier 1 — exact skill match
       Tier 2 — synonym-expanded skill list
       Tier 3 — role-based default skills derived from job title
-      Tier 4 — any approved question (last resort, never returns empty)
+      Tier 4 — any approved valid MCQ question
 
-    Distribution per tier: 2 easy + 4 medium + 2 hard (falls back if fewer exist).
+    Target distribution: 2 easy + 4 medium + 2 hard (deduplicated across tiers).
+    If fewer than TOTAL_EXAM_QUESTIONS valid approved MCQs exist in total,
+    returns [] so the caller fails closed with HTTP 503.
     """
     logger.info(
-        "[EXAM-SERVICE] v2 DB QUERY — applicant_id=%d | raw_skills=%s | job_title='%s' | source=examdatabase.question_bank",
+        "[EXAM-SERVICE] DB QUERY — applicant_id=%d | raw_skills=%s | job_title='%s' | source=examdatabase.question_bank",
         applicant_id, skills, job_title,
     )
 
-    def _try_fetch(tag_list: List[str], tier_name: str) -> Optional[List[QuestionBank]]:
-        """Attempt question fetch for a given tag list. Returns combined list or None if too few."""
-        easy   = _fetch_by_difficulty_and_tags(exam_db, tag_list, DifficultyLevel.easy,   applicant_id)
-        medium = _fetch_by_difficulty_and_tags(exam_db, tag_list, DifficultyLevel.medium, applicant_id)
-        hard   = _fetch_by_difficulty_and_tags(exam_db, tag_list, DifficultyLevel.hard,   applicant_id)
+    selected: List[QuestionBank] = []
+    selected_ids: set[int] = set()
+    needed = {
+        DifficultyLevel.easy: EASY_COUNT,
+        DifficultyLevel.medium: MEDIUM_COUNT,
+        DifficultyLevel.hard: HARD_COUNT,
+    }
 
+    def _fill_from_pools(pools: dict[DifficultyLevel, List[QuestionBank]], tier_name: str) -> None:
         logger.info(
-            "[EXAM-SERVICE] %s pool sizes — easy=%d, medium=%d, hard=%d | tags=%s",
-            tier_name, len(easy), len(medium), len(hard), tag_list[:6],
+            "[EXAM-SERVICE] %s valid MCQ pools — easy=%d, medium=%d, hard=%d",
+            tier_name,
+            len(pools[DifficultyLevel.easy]),
+            len(pools[DifficultyLevel.medium]),
+            len(pools[DifficultyLevel.hard]),
         )
+        # First satisfy per-difficulty targets without duplicates.
+        for diff in (DifficultyLevel.easy, DifficultyLevel.medium, DifficultyLevel.hard):
+            if needed[diff] <= 0:
+                continue
+            picked = _safe_sample(pools[diff], needed[diff], exclude_ids=selected_ids)
+            for q in picked:
+                selected.append(q)
+                selected_ids.add(q.question_id)
+                needed[diff] -= 1
 
-        total = len(easy) + len(medium) + len(hard)
-        if total == 0:
-            return None
+    def _try_tier(tag_list: List[str], tier_name: str) -> None:
+        if len(selected) >= TOTAL_EXAM_QUESTIONS or not tag_list:
+            return
+        pools = {
+            diff: _fetch_by_difficulty_and_tags(exam_db, tag_list, diff, applicant_id)
+            for diff in (DifficultyLevel.easy, DifficultyLevel.medium, DifficultyLevel.hard)
+        }
+        _fill_from_pools(pools, tier_name)
 
-        selected = (
-            _safe_sample(easy,   EASY_COUNT) +
-            _safe_sample(medium, MEDIUM_COUNT) +
-            _safe_sample(hard,   HARD_COUNT)
-        )
-        return selected if selected else None
+    # Tier 1: exact skills (escaped ilike)
+    _try_tier(skills, "TIER-1[exact]")
 
-    # ── Tier 1: exact skills (ilike) ─────────────────────────────────────────
-    selected = _try_fetch(skills, "TIER-1[exact]")
-    if selected:
-        logger.info(
-            "[EXAM-SERVICE] TIER-1 SUCCESS — question_ids=%s | total=%d | applicant_id=%d",
-            [q.question_id for q in selected], len(selected), applicant_id,
-        )
-        return selected
+    # Tier 2: synonym-expanded skills
+    if len(selected) < TOTAL_EXAM_QUESTIONS:
+        expanded = expand_skills(skills, job_title)
+        if expanded != skills:
+            _try_tier(expanded, "TIER-2[expanded]")
 
-    logger.warning(
-        "[EXAM-SERVICE] TIER-1 failed (exact match) — attempting TIER-2 synonym expansion | skills=%s",
-        skills,
-    )
+    # Tier 3: role-based defaults from job title
+    if len(selected) < TOTAL_EXAM_QUESTIONS:
+        role_skills = extract_role_skills(job_title)
+        _try_tier(role_skills, "TIER-3[role-based]")
 
-    # ── Tier 2: synonym-expanded skills ──────────────────────────────────────
-    expanded = expand_skills(skills, job_title)
-    if expanded != skills:
-        selected = _try_fetch(expanded, "TIER-2[expanded]")
-        if selected:
-            logger.info(
-                "[EXAM-SERVICE] TIER-2 SUCCESS (synonym expansion) — question_ids=%s | total=%d | expanded_tags=%s",
-                [q.question_id for q in selected], len(selected), expanded[:8],
+    # Tier 4: any approved valid MCQ (first matching remaining difficulty targets,
+    # then topping up any remaining slots from unused approved valid MCQs)
+    if len(selected) < TOTAL_EXAM_QUESTIONS:
+        all_rows = (
+            exam_db.query(QuestionBank)
+            .filter(
+                QuestionBank.validation_status == ValidationStatus.approved,
+                QuestionBank.question_type == QuestionType.MCQ,
             )
-            return selected
-
-    logger.warning(
-        "[EXAM-SERVICE] TIER-2 failed — attempting TIER-3 role-based skills | job_title='%s'",
-        job_title,
-    )
-
-    # ── Tier 3: role-based defaults from job title ───────────────────────────
-    role_skills = extract_role_skills(job_title)
-    selected = _try_fetch(role_skills, "TIER-3[role-based]")
-    if selected:
-        logger.info(
-            "[EXAM-SERVICE] TIER-3 SUCCESS (role defaults) — question_ids=%s | total=%d | role_tags=%s",
-            [q.question_id for q in selected], len(selected), role_skills,
+            .all()
         )
-        return selected
+        valid_all = [q for q in all_rows if _is_valid_approved_mcq(q)]
+        tier4_pools = {
+            diff: [q for q in valid_all if q.difficulty_level == diff]
+            for diff in (DifficultyLevel.easy, DifficultyLevel.medium, DifficultyLevel.hard)
+        }
+        _fill_from_pools(tier4_pools, "TIER-4[any-approved-mcq]")
 
-    logger.warning(
-        "[EXAM-SERVICE] TIER-3 failed — TIER-4: fetching any approved questions as last resort",
-    )
+        remaining = TOTAL_EXAM_QUESTIONS - len(selected)
+        if remaining > 0:
+            extra = _safe_sample(valid_all, remaining, exclude_ids=selected_ids)
+            for q in extra:
+                selected.append(q)
+                selected_ids.add(q.question_id)
 
-    # ── Tier 4: any approved question (absolute fallback) ────────────────────
-    any_easy   = exam_db.query(QuestionBank).filter(
-        QuestionBank.validation_status == ValidationStatus.approved,
-        QuestionBank.difficulty_level  == DifficultyLevel.easy,
-    ).all()
-    any_medium = exam_db.query(QuestionBank).filter(
-        QuestionBank.validation_status == ValidationStatus.approved,
-        QuestionBank.difficulty_level  == DifficultyLevel.medium,
-    ).all()
-    any_hard   = exam_db.query(QuestionBank).filter(
-        QuestionBank.validation_status == ValidationStatus.approved,
-        QuestionBank.difficulty_level  == DifficultyLevel.hard,
-    ).all()
-
-    selected = (
-        _safe_sample(any_easy,   EASY_COUNT) +
-        _safe_sample(any_medium, MEDIUM_COUNT) +
-        _safe_sample(any_hard,   HARD_COUNT)
-    )
-
-    if selected:
+    if len(selected) < TOTAL_EXAM_QUESTIONS:
         logger.warning(
-            "[EXAM-SERVICE] TIER-4 fallback used — returning any %d approved questions. "
-            "Consider adding skill-specific questions to question_bank.",
+            "[EXAM-SERVICE] INSUFFICIENT VALID MCQ POOL — found=%d required=%d",
             len(selected),
+            TOTAL_EXAM_QUESTIONS,
         )
-    else:
-        logger.error(
-            "[EXAM-SERVICE] CRITICAL — question_bank has NO approved questions at all! "
-            "Run seed_question_bank.py to populate the database.",
-        )
+        return []
 
     return selected
 

@@ -87,24 +87,55 @@ def _update_application(
     db: Session,
     job=None,
     applicant_profile_obj=None,
-) -> None:
-    """Persist computed score and status to the applications table."""
+    expected_applicant_id: int | None = None,
+    expected_job_id: int | None = None,
+) -> bool:
+    """
+    Conditionally persist computed ATS score and eligibility status.
+
+    Executes an atomic conditional UPDATE restricted to pending, undecided
+    applications (`eligibility_status == 0 AND recruiter_decision IS NULL`),
+    preventing delayed or duplicate background tasks from overwriting newer
+    ATS results or human recruitment decisions without holding row locks
+    during slow PDF parsing or ML processing.
+
+    Returns True only when exactly one row was updated; side effects
+    (notifications and resume archival) must run only when True.
+    """
     from app.models.application import Application
 
+    # Fast unlocked read before generating optional explanation text
     application = db.query(Application).filter(
         Application.application_id == application_id
     ).first()
 
     if application is None:
         logger.error(
-            "ATS update failed: application_id=%d not found in DB.", application_id
+            "ATS update skipped: application_id=%d not found in DB.", application_id
         )
-        return
+        return False
 
-    application.ats_score = ats_score
-    application.eligibility_status = eligibility_status
+    if (
+        (expected_applicant_id is not None and application.applicant_id != expected_applicant_id)
+        or (expected_job_id is not None and application.job_id != expected_job_id)
+    ):
+        logger.warning(
+            "ATS update skipped: relationship mismatch for application_id=%d.",
+            application_id,
+        )
+        return False
 
-    # ── Generate rejection explanation if ATS rejects ────────────────────────
+    if application.eligibility_status != 0 or application.recruiter_decision is not None:
+        logger.info(
+            "ATS update skipped: application_id=%d already evaluated or decided.",
+            application_id,
+        )
+        return False
+
+    owner_applicant_id = application.applicant_id
+
+    # ── Generate rejection explanation if ATS rejects (no lock held) ─────────
+    rejection_explanation_json = None
     if eligibility_status == 2:
         try:
             from app.services.rejection_explanation_service import generate_rejection_explanation
@@ -144,27 +175,66 @@ def _update_application(
                 failure_reasons=[f"ATS score {ats_score:.1f}% is below the required {ATS_THRESHOLD * 100:.0f}% threshold"],
                 evaluation_data={},
             )
-            application.rejection_explanation_json = json.dumps(explanation)
+            rejection_explanation_json = json.dumps(explanation)
             logger.info(
                 "[ATS] Rejection explanation generated for application_id=%d", application_id
             )
         except Exception as exc:
             logger.warning(
                 "[ATS] Could not generate rejection explanation for application_id=%d: %s",
-                application_id, exc,
+                application_id, type(exc).__name__,
             )
 
-    db.commit()
+    update_values = {
+        "ats_score": ats_score,
+        "eligibility_status": eligibility_status,
+    }
+    if rejection_explanation_json is not None:
+        update_values["rejection_explanation_json"] = rejection_explanation_json
+
+    filters = [
+        Application.application_id == application_id,
+        Application.eligibility_status == 0,
+        Application.recruiter_decision.is_(None),
+    ]
+    if expected_applicant_id is not None:
+        filters.append(Application.applicant_id == expected_applicant_id)
+    if expected_job_id is not None:
+        filters.append(Application.job_id == expected_job_id)
+
+    try:
+        updated_rows = (
+            db.query(Application)
+            .filter(*filters)
+            .update(update_values, synchronize_session=False)
+        )
+        if updated_rows != 1:
+            db.rollback()
+            logger.info(
+                "ATS conditional update skipped for application_id=%d (rowcount=%d); "
+                "application state changed concurrently.",
+                application_id, updated_rows,
+            )
+            return False
+
+        db.commit()
+    except Exception as exc:
+        db.rollback()
+        logger.error(
+            "ATS conditional update commit failed for application_id=%d: %s",
+            application_id, type(exc).__name__,
+        )
+        return False
+
     logger.info(
         "ATS completed — application_id=%d | score=%.4f | eligibility=%d",
         application_id, ats_score, eligibility_status,
     )
 
-    # 🔔 Trigger Notification if Eligible
+    # Trigger notification only after successful conditional commit
     if eligibility_status == 1:
-        # Need user_id. Walk back: Application -> ApplicantProfile -> user_id
         applicant_profile = db.query(ApplicantProfile).filter(
-            ApplicantProfile.applicant_id == application.applicant_id
+            ApplicantProfile.applicant_id == owner_applicant_id
         ).first()
 
         if applicant_profile:
@@ -174,18 +244,25 @@ def _update_application(
                 db
             )
 
+    return True
+
 
 def run_ats(
     application_id: int,
     applicant_profile,
     job,
     db: Session,
-) -> None:
+    expected_applicant_id: int | None = None,
+    expected_job_id: int | None = None,
+) -> bool:
     """
     Profile-text based ATS pipeline (original, preserved for compatibility).
     Uses skills/experience/education text fields from the applicant profile.
-    Score is now stored as 0.0–100.0 percentage (normalized) for consistency
-    with the resume-based ATS pipeline.
+    Score is stored as 0.0–100.0 percentage (normalized).
+
+    Technical processing failures never mark the applicant as rejected; they
+    roll back, log a safe diagnostic, and leave the application pending (0)
+    for authorized retry/review.
     """
     logger.info("ATS (profile) started — application_id=%d", application_id)
 
@@ -198,20 +275,24 @@ def run_ats(
 
         # Normalize to percentage (0–100) for DB consistency
         ats_score_pct = round(composite_score * 100, 2)
-        _update_application(application_id, ats_score_pct, eligibility_status, db,
-                            job=job, applicant_profile_obj=applicant_profile)
+        return _update_application(
+            application_id,
+            ats_score_pct,
+            eligibility_status,
+            db,
+            job=job,
+            applicant_profile_obj=applicant_profile,
+            expected_applicant_id=expected_applicant_id,
+            expected_job_id=expected_job_id,
+        )
 
     except Exception as exc:
-        logger.exception(
-            "ATS (profile) pipeline error for application_id=%d: %s", application_id, exc
+        db.rollback()
+        logger.error(
+            "ATS (profile) technical error for application_id=%d: %s — leaving application pending for retry/review.",
+            application_id, type(exc).__name__,
         )
-        try:
-            _update_application(application_id, 0.0, 2, db)
-        except Exception as inner_exc:
-            logger.error(
-                "ATS fallback update also failed for application_id=%d: %s",
-                application_id, inner_exc,
-            )
+        return False
 
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -246,7 +327,9 @@ def run_ats_from_resume(
     applicant_profile,
     job,
     db: Session,
-) -> None:
+    expected_applicant_id: int | None = None,
+    expected_job_id: int | None = None,
+) -> bool:
     """
     Resume-PDF semantic ATS pipeline.
 
@@ -259,15 +342,14 @@ def run_ats_from_resume(
     4. Compute cosine similarity between resume embedding and job embedding.
     5. Convert to percentage score (0–100).
     6. Determine eligibility against ATS_THRESHOLD (default 0.60 → 60%).
-    7. Persist ats_score and eligibility_status to DB.
-    8. Copy resume to selected_resumes/ or rejected_resumes/.
+    7. Conditionally persist ats_score and eligibility_status to DB (only when
+       eligibility_status == 0 and recruiter_decision IS NULL).
+    8. Copy resume to selected_resumes/ or rejected_resumes/ only if the
+       conditional update succeeded.
 
-    Parameters
-    ----------
-    application_id   : int
-    applicant_profile : ApplicantProfile ORM instance
-    job              : Job ORM instance
-    db               : SQLAlchemy Session
+    Technical processing failures roll back safely and leave the application in
+    pending state (eligibility_status == 0) instead of assigning a false
+    rejection score of 0 / status 2.
     """
     logger.info("ATS (resume) started — application_id=%d", application_id)
 
@@ -279,8 +361,14 @@ def run_ats_from_resume(
             "Resume not found for applicant_id=%d — falling back to profile-text ATS.",
             applicant_profile.applicant_id,
         )
-        run_ats(application_id, applicant_profile, job, db)
-        return
+        return run_ats(
+            application_id,
+            applicant_profile,
+            job,
+            db,
+            expected_applicant_id=expected_applicant_id,
+            expected_job_id=expected_job_id,
+        )
 
     try:
         # ── 2. Extract text from PDF ─────────────────────────────────────────
@@ -291,8 +379,14 @@ def run_ats_from_resume(
                 "Empty resume text for application_id=%d — falling back to profile-text ATS.",
                 application_id,
             )
-            run_ats(application_id, applicant_profile, job, db)
-            return
+            return run_ats(
+                application_id,
+                applicant_profile,
+                job,
+                db,
+                expected_applicant_id=expected_applicant_id,
+                expected_job_id=expected_job_id,
+            )
 
         # ── 3. Build job text ────────────────────────────────────────────────
         job_text: str = " ".join(filter(None, [
@@ -315,21 +409,99 @@ def run_ats_from_resume(
             application_id, raw_score, ats_score, eligibility_status,
         )
 
-        # ── 7. Persist to DB ─────────────────────────────────────────────────
-        _update_application(application_id, ats_score, eligibility_status, db,
-                            job=job, applicant_profile_obj=applicant_profile)
+        # ── 7. Conditionally persist to DB ───────────────────────────────────
+        updated = _update_application(
+            application_id,
+            ats_score,
+            eligibility_status,
+            db,
+            job=job,
+            applicant_profile_obj=applicant_profile,
+            expected_applicant_id=expected_applicant_id,
+            expected_job_id=expected_job_id,
+        )
 
-        # ── 8. Copy resume to classification folder ───────────────────────────
-        _copy_resume_to_folder(resume_path, eligibility_status)
+        # ── 8. Copy resume only when the conditional write succeeded ─────────
+        if updated:
+            _copy_resume_to_folder(resume_path, eligibility_status)
+
+        return updated
 
     except Exception as exc:
-        logger.exception(
-            "ATS (resume) pipeline error for application_id=%d: %s", application_id, exc
+        db.rollback()
+        logger.error(
+            "ATS (resume) technical error for application_id=%d: %s — leaving application pending for retry/review.",
+            application_id, type(exc).__name__,
         )
-        try:
-            _update_application(application_id, 0.0, 2, db)
-        except Exception as inner_exc:
-            logger.error(
-                "ATS resume fallback update also failed for application_id=%d: %s",
-                application_id, inner_exc,
+        return False
+
+
+def run_ats_for_application(
+    application_id: int,
+    applicant_id: int,
+    job_id: int,
+) -> None:
+    """
+    BackgroundTasks-safe entry point owning its own SQLAlchemy session.
+
+    Accepts primitive IDs only (never a request-scoped session or detached ORM
+    instances). Reloads and verifies relationships before scoring, skips
+    stale/duplicate executions that would overwrite newer decisions, rolls back
+    on failure, and always closes the session.
+    """
+    from app.database import SessionLocal
+    from app.models.application import Application
+    from app.models.job import Job
+
+    db = SessionLocal()
+    try:
+        application = db.query(Application).filter(
+            Application.application_id == application_id
+        ).first()
+        if not application:
+            logger.warning("[ATS-BG] Application %d not found — skipping.", application_id)
+            return
+
+        if application.applicant_id != applicant_id or application.job_id != job_id:
+            logger.warning(
+                "[ATS-BG] Relationship mismatch for application_id=%d — skipping.",
+                application_id,
             )
+            return
+
+        # Prevent delayed or duplicate tasks from overwriting newer decisions
+        if application.eligibility_status != 0 or application.recruiter_decision is not None:
+            logger.info(
+                "[ATS-BG] Application %d already evaluated or decided — skipping.",
+                application_id,
+            )
+            return
+
+        applicant_profile = db.query(ApplicantProfile).filter(
+            ApplicantProfile.applicant_id == applicant_id
+        ).first()
+        job = db.query(Job).filter(Job.job_id == job_id).first()
+
+        if not applicant_profile or not job:
+            logger.warning(
+                "[ATS-BG] Missing applicant/job record for application_id=%d — skipping.",
+                application_id,
+            )
+            return
+
+        run_ats_from_resume(
+            application_id,
+            applicant_profile,
+            job,
+            db,
+            expected_applicant_id=applicant_id,
+            expected_job_id=job_id,
+        )
+    except Exception as exc:
+        db.rollback()
+        logger.error(
+            "[ATS-BG] Background ATS task failed for application_id=%d: %s",
+            application_id, type(exc).__name__,
+        )
+    finally:
+        db.close()

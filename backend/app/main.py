@@ -13,6 +13,7 @@ Security hardening applied:
 
 import logging
 import os
+from contextlib import asynccontextmanager
 
 # ── Configure server-side logging ────────────────────────────────────────────
 logging.basicConfig(
@@ -24,35 +25,23 @@ logger = logging.getLogger(__name__)
 logger.info("NextGenRecruit backend starting — logging level: INFO")
 
 from fastapi import FastAPI, Request
+from fastapi.exception_handlers import request_validation_exception_handler
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.openapi.utils import get_openapi
 from fastapi.responses import JSONResponse
 from starlette.middleware.base import BaseHTTPMiddleware
-from sqlalchemy import text
 
-from app.database import Base, engine, get_db, SessionLocal
-from app.exam_database import ExamBase, exam_engine
+from app.database import engine, get_db, SessionLocal
+from app.exam_database import exam_engine
+from app.utils.db_readiness import register_all_models, validate_startup_schemas
+from app.utils.validation_errors import (
+    is_confidential_question_admin_path,
+    sanitize_question_admin_validation_errors,
+)
 
-# Import all models to register them with SQLAlchemy
-from app.models.user import User
-from app.models.recruiter import RecruiterProfile
-from app.models.applicant import ApplicantProfile
-from app.models.job import Job
-from app.models.application import Application
-from app.models.exam import ExamSession
-from app.models.exam_question import ExamQuestion
-from app.models.result import ExamResult
-from app.models.question_bank import QuestionBank
-from app.models.audit_log import AuditLog
-from app.models.token import EmailVerificationToken
-from app.models.interview import Interview
-from app.models.notification import Notification
-from app.models.exam_log import ExamLog
-from app.models.coding_question import CodingQuestion
-from app.models.coding_submission import CodingSubmission
-from app.models.behavioral_event import BehavioralEvent
-from app.models.cheating_score import ExamBehavioralMetrics
-from app.models.ai_interview_session import AIInterviewSession, AIInterviewAnswer
+# Register all authoritative ORM models without executing DDL
+register_all_models()
 
 # Import routes
 from app.routes import (
@@ -74,24 +63,30 @@ _raw_origins = os.environ.get("ALLOWED_ORIGINS", "http://localhost:5173,http://l
 ALLOWED_ORIGINS = [origin.strip() for origin in _raw_origins.split(",") if origin.strip()]
 logger.info("[CORS] Allowed origins: %s", ALLOWED_ORIGINS)
 
-# ── Auto-create tables ────────────────────────────────────────────────────────
-Base.metadata.create_all(bind=engine)
-ExamBase.metadata.create_all(bind=exam_engine)
-
-# ── Safe startup migration ────────────────────────────────────────────────────
-try:
-    with engine.connect() as _conn:
-        _conn.execute(
-            text("ALTER TABLE applications ADD COLUMN rejection_explanation_json TEXT")
+# ── Lifespan: read-only schema readiness check (NO automatic DDL) ─────────────
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    """
+    Validate database reachability and schema compatibility on startup using
+    read-only queries only. Automatic create_all and ALTER TABLE are disabled;
+    initialize empty dev databases explicitly with backend/scripts/init_db.py.
+    """
+    try:
+        report = validate_startup_schemas(engine, exam_engine)
+        if report["ready"]:
+            logger.info("[STARTUP] Database schema readiness checks passed.")
+        else:
+            for key in ("hiring_db", "exam_db"):
+                item = report[key]
+                if item["status"] != "compatible":
+                    logger.warning("[STARTUP] %s", item["diagnostic"])
+    except Exception as exc:
+        logger.warning(
+            "[STARTUP] Database readiness check could not complete (%s).",
+            type(exc).__name__,
         )
-        _conn.commit()
-        logger.info("Migration: added 'rejection_explanation_json' column to applications table.")
-except Exception as _mig_err:
-    _err_str = str(_mig_err).lower()
-    if "duplicate column" in _err_str or "already exists" in _err_str:
-        logger.debug("Migration: 'rejection_explanation_json' column already exists — skipping.")
-    else:
-        logger.warning("Migration warning (non-fatal): %s", _mig_err)
+    yield
+
 
 # ── FastAPI app ───────────────────────────────────────────────────────────────
 # SEC-14 fix: Docs disabled in production
@@ -99,6 +94,7 @@ app = FastAPI(
     title="NextGenRecruit API",
     description="Recruitment automation platform backend API",
     version="3.0.0",
+    lifespan=lifespan,
     docs_url=None if IS_PRODUCTION else "/docs",
     redoc_url=None if IS_PRODUCTION else "/redoc",
     openapi_url=None if IS_PRODUCTION else "/openapi.json",
@@ -124,6 +120,24 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
         return response
 
 app.add_middleware(SecurityHeadersMiddleware)
+
+
+@app.exception_handler(RequestValidationError)
+async def scoped_question_admin_validation_handler(
+    request: Request,
+    exc: RequestValidationError,
+):
+    """
+    Strip confidential submitted values (`input`, `ctx`, `url`, dynamic `msg`)
+    strictly on MCQ and coding-question administration endpoints while
+    delegating all other routes to FastAPI's default validation handler.
+    """
+    if is_confidential_question_admin_path(request.url.path):
+        return JSONResponse(
+            status_code=422,
+            content={"detail": sanitize_question_admin_validation_errors(exc.errors())},
+        )
+    return await request_validation_exception_handler(request, exc)
 
 # ── CORS Middleware (SEC-05 fix) ──────────────────────────────────────────────
 app.add_middleware(
@@ -200,54 +214,55 @@ def health():
 @app.get("/ready", tags=["Health"])
 def readiness():
     """
-    Readiness probe — verifies that critical dependencies are reachable.
-    Returns 200 if all checks pass, 503 if any critical check fails.
+    Readiness probe — verifies database reachability and schema compatibility
+    without mutating schemas or exposing credentials / raw exception strings.
+    Returns 200 if both databases are reachable and compatible, 503 otherwise.
     """
-    checks: dict = {}
-
-    # Check primary database
-    try:
-        db = SessionLocal()
-        db.execute(text("SELECT 1"))
-        db.close()
-        checks["database"] = "ok"
-    except Exception as exc:
-        checks["database"] = f"error: {type(exc).__name__}"
-        logger.error("[READY] Primary database unreachable: %s", exc)
-
-    # Check exam database
-    try:
-        from app.exam_database import ExamSessionLocal
-        exam_db = ExamSessionLocal()
-        exam_db.execute(text("SELECT 1"))
-        exam_db.close()
-        checks["exam_database"] = "ok"
-    except Exception as exc:
-        checks["exam_database"] = f"error: {type(exc).__name__}"
-        logger.error("[READY] Exam database unreachable: %s", exc)
+    schema_report = validate_startup_schemas(engine, exam_engine)
+    env_name = os.environ.get("ENVIRONMENT", ENVIRONMENT).lower()
+    is_prod = env_name == "production"
 
     # Check Redis (optional — degraded mode acceptable)
+    redis_status = "unavailable (degraded mode)"
     try:
         from app.config.redis_config import get_redis
         r = get_redis()
         if r:
             r.ping()
-            checks["redis"] = "ok"
-        else:
-            checks["redis"] = "unavailable (degraded mode)"
+            redis_status = "ok"
     except Exception:
-        checks["redis"] = "unavailable (degraded mode)"
+        redis_status = "unavailable (degraded mode)"
 
-    is_healthy = all(
-        v == "ok" for k, v in checks.items()
-        if k in ("database", "exam_database")
-    )
+    is_healthy = bool(schema_report["ready"])
+
+    if is_prod:
+        checks: dict = {
+            "database": "ok" if schema_report["hiring_db"]["status"] == "compatible" else "unavailable",
+            "exam_database": "ok" if schema_report["exam_db"]["status"] == "compatible" else "unavailable",
+            "redis": "ok" if redis_status == "ok" else "degraded",
+        }
+    else:
+        checks = {
+            "database": schema_report["hiring_db"]["status"],
+            "exam_database": schema_report["exam_db"]["status"],
+            "hiring_db_detail": {
+                "target": schema_report["hiring_db"]["target"],
+                "missing_tables": schema_report["hiring_db"]["missing_tables"],
+                "missing_columns": schema_report["hiring_db"]["missing_columns"],
+            },
+            "exam_db_detail": {
+                "target": schema_report["exam_db"]["target"],
+                "missing_tables": schema_report["exam_db"]["missing_tables"],
+                "missing_columns": schema_report["exam_db"]["missing_columns"],
+            },
+            "redis": redis_status,
+        }
 
     return JSONResponse(
         status_code=200 if is_healthy else 503,
         content={
             "ready": is_healthy,
-            "environment": ENVIRONMENT,
+            "environment": env_name,
             "checks": checks,
         },
     )

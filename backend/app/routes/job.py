@@ -1,7 +1,19 @@
 from fastapi import APIRouter, Depends, HTTPException, Query
+from sqlalchemy import or_
 from sqlalchemy.orm import Session
 from typing import Optional
 from datetime import date
+
+
+def is_job_deadline_expired(last_date: Optional[date], today: Optional[date] = None) -> bool:
+    """
+    Return True only when a date-only application deadline has strictly passed.
+    Applications remain open through the stated deadline date (business-date convention).
+    Jobs without a deadline (None) never expire.
+    """
+    if last_date is None:
+        return False
+    return last_date < (today or date.today())
 
 from app.database import get_db
 from app.models.user import User
@@ -20,26 +32,45 @@ def create_job(
     current_user: User = Depends(get_current_user)
 ):
     """Recruiter posts a new job. Status starts as Pending (0)."""
-    if current_user.role != "recruiter":
+    caller_role = current_user.role
+    caller_user_id = current_user.user_id
+    if caller_role != "recruiter":
         raise HTTPException(status_code=403, detail="Only recruiters can post jobs")
 
-    recruiter_profile = db.query(RecruiterProfile).filter(
-        RecruiterProfile.user_id == current_user.user_id
-    ).first()
-
-    if not recruiter_profile:
-        raise HTTPException(status_code=400, detail="Create your company profile first")
-
-    if recruiter_profile.verification_status != 1:
-        raise HTTPException(status_code=403, detail="Your recruiter profile is not verified yet")
-
-    # Parse last_date string to date object
+    # Validate deadline before opening the locking transaction.
+    # Current date is allowed; strictly past dates are rejected.
     last_date_obj = None
     if job.last_date:
         try:
             last_date_obj = date.fromisoformat(job.last_date)
         except ValueError:
             raise HTTPException(status_code=400, detail="Invalid last_date format. Use YYYY-MM-DD")
+        if is_job_deadline_expired(last_date_obj):
+            raise HTTPException(
+                status_code=400,
+                detail="Application deadline cannot be in the past.",
+            )
+
+    # End the implicit read snapshot started by get_current_user() so the
+    # RecruiterProfile FOR UPDATE reads current committed approval state and
+    # serializes with concurrent profile updates or admin verification changes.
+    db.rollback()
+
+    recruiter_profile = (
+        db.query(RecruiterProfile)
+        .filter(RecruiterProfile.user_id == caller_user_id)
+        .with_for_update()
+        .populate_existing()
+        .first()
+    )
+
+    if not recruiter_profile:
+        db.rollback()
+        raise HTTPException(status_code=400, detail="Create your company profile first")
+
+    if recruiter_profile.verification_status != 1:
+        db.rollback()
+        raise HTTPException(status_code=403, detail="Your recruiter profile is not verified yet")
 
     new_job = Job(
         recruiter_id=recruiter_profile.recruiter_id,
@@ -55,14 +86,19 @@ def create_job(
         status=0  # Pending
     )
 
-    db.add(new_job)
-    db.commit()
-    db.refresh(new_job)
+    try:
+        db.add(new_job)
+        db.flush()
+        created_job_id = int(new_job.job_id)
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise HTTPException(status_code=500, detail="Failed to create job posting.")
 
     return {
         "success": True,
         "message": "Job posted successfully. Awaiting admin approval.",
-        "data": {"job_id": new_job.job_id}
+        "data": {"job_id": created_job_id}
     }
 
 
@@ -74,8 +110,12 @@ def get_approved_jobs(
     experience: Optional[str] = Query(None),
     job_type: Optional[str] = Query(None),
 ):
-    """Return all approved jobs with full details, supports filtering."""
-    query = db.query(Job).filter(Job.status == 1)
+    """Return all approved, non-expired jobs with full details, supports filtering."""
+    today = date.today()
+    query = db.query(Job).filter(
+        Job.status == 1,
+        or_(Job.last_date.is_(None), Job.last_date >= today),
+    )
 
     if skill:
         query = query.filter(Job.required_skills.ilike(f"%{skill}%"))
@@ -103,6 +143,7 @@ def get_approved_jobs(
             "company": company,
             "description": job.description,
             "required_skills": job.required_skills,
+            "required_skill_level": job.required_skill_level,
             "experience_required": job.experience_required,
             "salary": job.salary,
             "location": job.location,

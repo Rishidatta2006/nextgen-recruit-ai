@@ -6,6 +6,7 @@ Authentication endpoints: register, login, /me.
 
 import logging
 from fastapi import APIRouter, Depends, HTTPException, Request
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.database import get_db
@@ -21,6 +22,22 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/auth", tags=["Authentication"])
 
 
+def _is_email_unique_violation(exc: IntegrityError) -> bool:
+    """Return True only when IntegrityError specifically indicates users.email uniqueness."""
+    orig = getattr(exc, "orig", None)
+    msg = str(orig).lower() if orig is not None else ""
+    args = getattr(orig, "args", ())
+    mysql_code = args[0] if args and isinstance(args[0], int) else None
+
+    # MySQL duplicate key error (1062) on email column / index
+    if mysql_code == 1062 and "email" in msg:
+        return True
+    # SQLite UNIQUE constraint failed: users.email
+    if "unique constraint failed" in msg and "users.email" in msg:
+        return True
+    return False
+
+
 @router.post("/register")
 def register_user(request: Request, user: UserRegister, db: Session = Depends(get_db)):
     """Register a new user (applicant or recruiter). Superadmin cannot self-register."""
@@ -30,20 +47,29 @@ def register_user(request: Request, user: UserRegister, db: Session = Depends(ge
     if user.role == "superadmin":
         raise HTTPException(status_code=403, detail="Super admin cannot self-register")
 
-    existing_user = db.query(User).filter(User.email == user.email).first()
+    clean_email = user.email.strip().lower()
+
+    existing_user = db.query(User).filter(User.email == clean_email).first()
     if existing_user:
         raise HTTPException(status_code=400, detail="Email already registered")
 
     new_user = User(
         name=user.name,
-        email=user.email,
+        email=clean_email,
         password=hash_password(user.password),
         role=user.role,
         email_verified=False
     )
 
     db.add(new_user)
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError as exc:
+        db.rollback()
+        if _is_email_unique_violation(exc):
+            raise HTTPException(status_code=400, detail="Email already registered")
+        logger.error("[AUTH] Unexpected integrity error during registration: %s", type(exc).__name__)
+        raise HTTPException(status_code=500, detail="Registration failed due to an internal error.")
     db.refresh(new_user)
 
     logger.info("[AUTH] New user registered — user_id=%d | role=%s", new_user.user_id, new_user.role)
@@ -66,15 +92,15 @@ def login(request: Request, user: UserLogin, db: Session = Depends(get_db)):
     rate_limit_check(request, limit=10, window=60, resource="login")
     clean_email = user.email.strip().lower()
 
-    # SEC-04 FIX: NEVER log passwords. Use only non-sensitive identifiers.
-    logger.info("[AUTH] Login attempt — email=%s", clean_email)
+    # SEC-04 / privacy: NEVER log passwords or raw email addresses.
+    logger.info("[AUTH] Login attempt")
 
     db_user = db.query(User).filter(User.email == clean_email).first()
 
     # SEC-24 FIX: Return the same generic message for both 'not found' and 'wrong password'
     # to prevent email enumeration.
     if not db_user or not verify_password(user.password, db_user.password):
-        logger.warning("[AUTH] Login failed — email=%s", clean_email)
+        logger.warning("[AUTH] Login failed")
         raise HTTPException(status_code=401, detail="Invalid email or password")
 
     logger.info("[AUTH] Login successful — user_id=%d | role=%s", db_user.user_id, db_user.role)
