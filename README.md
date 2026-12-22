@@ -1,6 +1,6 @@
 <div align="center">
 
-# 🚀 NextGenRecruit
+# NextGenRecruit
 
 ### AI-Powered Enterprise Hiring Platform
 
