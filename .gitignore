@@ -105,3 +105,4 @@ r3samples/
 *.txt
 !README.txt
 !requirements.txt
+!requirements-core.txt

@@ -1,0 +1,109 @@
+name: CI Verification
+
+on:
+  push:
+    branches: ["main", "frontend-integration"]
+  pull_request:
+    branches: ["main", "frontend-integration"]
+
+permissions:
+  contents: read
+
+jobs:
+  backend-core:
+    name: Backend Core Regression Suite
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+          cache-dependency-path: backend/requirements-core.txt
+
+      - name: Install verified core runtime dependencies and pytest
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r backend/requirements-core.txt pytest==8.4.2
+
+      - name: Run isolated backend tests (optional ML ATS suite explicitly excluded)
+        env:
+          ENVIRONMENT: test
+          SECRET_KEY: ci-ephemeral-test-secret-key-minimum-32-chars-ok
+          DATABASE_URL: mysql+pymysql://unused:unused@127.0.0.1:1/unused_primary
+          EXAM_DATABASE_URL: mysql+pymysql://unused:unused@127.0.0.1:1/unused_exam
+          ASSESSMENT_MCQ_ENABLED: "false"
+          ASSESSMENT_CODING_ENABLED: "false"
+          ASSESSMENT_AI_INTERVIEW_ENABLED: "false"
+        run: |
+          echo "Note: backend/tests/test_ats_logic.py is explicitly excluded in core CI because optional ATS ML dependencies (numpy, torch, sentence-transformers, pdfplumber) are omitted from backend/requirements-core.txt."
+          python -m pytest backend/tests --ignore=backend/tests/test_ats_logic.py -v --tb=short
+
+  frontend:
+    name: Frontend Tests, Typecheck, Lint & Build
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: "npm"
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run frontend unit & guardrail tests
+        run: node --test tests/*.test.mjs
+
+      - name: Run TypeScript typecheck
+        run: npm run typecheck
+
+      - name: Run ESLint
+        run: npm run lint
+
+      - name: Verify production bundle builds with same-origin /api base
+        env:
+          VITE_API_BASE_URL: /api
+        run: npm run build
+
+  containers:
+    name: Compose, Container Builds & Caddy Validation
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Validate docker-compose.prod.yml with disposable settings
+        run: |
+          cat > .env << 'EOF'
+          SITE_ADDRESS=:80
+          MYSQL_ROOT_PASSWORD=ci-disposable-root-password
+          MYSQL_HIRING_DB=hiringdatabase
+          SECRET_KEY=ci-disposable-secret-key-minimum-32-characters-long
+          DATABASE_URL=mysql+pymysql://nextgen_app:ci-pw@mysql:3306/hiringdatabase
+          EXAM_DATABASE_URL=mysql+pymysql://nextgen_app:ci-pw@mysql:3306/examdatabase
+          ALLOWED_ORIGINS=http://localhost
+          TRUSTED_PROXY_IPS=172.28.0.10
+          EOF
+          cp .env backend/.env
+          docker compose -f docker-compose.prod.yml config -q
+
+      - name: Build backend and frontend container images (no push)
+        run: |
+          docker build -t nextgen-backend:ci ./backend
+          docker build -t nextgen-frontend:ci --build-arg VITE_API_BASE_URL=/api ./frontend
+
+      - name: Validate Caddyfile inside built frontend image
+        run: |
+          docker run --rm -e SITE_ADDRESS=:80 nextgen-frontend:ci \
+            caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile

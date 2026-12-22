@@ -1,0 +1,43 @@
+# ════════════════════════════════════════════════════════════════════════════════
+# NextGenRecruit — Production Caddy Configuration (Same-Origin SPA + /api Proxy)
+# ════════════════════════════════════════════════════════════════════════════════
+# Set SITE_ADDRESS in production (e.g. SITE_ADDRESS=app.yourdomain.com) so Caddy
+# automatically provisions HTTPS via Let's Encrypt. Defaults to :80 for local
+# container validation only.
+#
+# Note: Standard Caddy builds do NOT include a rate-limiting plugin; per-endpoint
+# rate limiting is enforced by single-worker FastAPI (utils/rate_limit.py) using
+# TRUST_PROXY_HEADERS=true and TRUSTED_PROXY_IPS matching Caddy's proxy IP.
+# ════════════════════════════════════════════════════════════════════════════════
+
+{$SITE_ADDRESS::80} {
+	encode zstd gzip
+
+	header {
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		Permissions-Policy "camera=(), microphone=(), geolocation=()"
+		Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
+		-Server
+	}
+
+	# Same-origin API proxy — strips /api prefix before forwarding to FastAPI.
+	# Upload size capped at 6MB to allow 5MB resume PDFs + multipart overhead.
+	handle_path /api/* {
+		request_body {
+			max_size 6MB
+		}
+		reverse_proxy backend:8000 {
+			header_up X-Forwarded-For {remote_host}
+			header_up X-Forwarded-Proto {scheme}
+		}
+	}
+
+	# Static assets & client-side SPA fallback for all 22 protected + public routes.
+	handle {
+		root * /srv
+		try_files {path} /index.html
+		file_server
+	}
+}

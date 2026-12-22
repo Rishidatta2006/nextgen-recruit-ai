@@ -1,62 +1,77 @@
 # Production Deployment Checklist — NEXTGEN-RECRUIT
 
 > [!IMPORTANT]
-> Baseline commit: `c1756d3` on `frontend-integration`. All assessment activation flags default to `false` (`ASSESSMENT_MCQ_ENABLED`, `ASSESSMENT_CODING_ENABLED`, `ASSESSMENT_AI_INTERVIEW_ENABLED`). Do **not** deploy `docker-compose.yml` as-is to production — it is configured for local development/staging (exposes DB/Redis ports and runs Vite dev server).
+> Baseline commit: `d8f1711` on `frontend-integration`. All assessment activation flags default to `false` (`ASSESSMENT_MCQ_ENABLED`, `ASSESSMENT_CODING_ENABLED`, `ASSESSMENT_AI_INTERVIEW_ENABLED`). Deploy using `docker-compose.prod.yml` (NOT legacy `docker-compose.yml`, which is retired and unsafe).
 
 ## 1. Required Environment Variables & Secrets
-- `ENVIRONMENT=production` (disables `/docs`, `/redoc`, `/openapi.json`, enables `HSTS`, and minimizes `GET /ready`).
+Copy root `.env.example` -> `.env` and `backend/.env.example` -> `backend/.env` with strong values:
+- `SITE_ADDRESS` — exact HTTPS domain for Caddy TLS (e.g. `app.yourdomain.com`; `:80` is ONLY for isolated local HTTP container testing).
+- `ENVIRONMENT=production` (disables `/docs`, `/redoc`, `/openapi.json`, enables `HSTS`, minimizes `GET /ready`).
 - `SECRET_KEY` — cryptographically random string, minimum **32 characters** (`python -c "import secrets; print(secrets.token_urlsafe(64))"`). Never commit or reuse dev keys.
 - `ACCESS_TOKEN_EXPIRE_MINUTES` — default `60`.
-- `DATABASE_URL` — `mysql+pymysql://<app_user>:<password>@<host>/<hiring_db>` (DML-only runtime account).
-- `EXAM_DATABASE_URL` — `mysql+pymysql://<app_user>:<password>@<host>/<exam_db>` (DML-only runtime account).
-- `ALLOWED_ORIGINS` — comma-separated exact HTTPS frontend origin(s), e.g. `https://app.example.com` (never `*`).
-- `SUPPORT_EMAIL` — optional support/accommodation contact shown in user-facing error/disclosure copy.
-- `TRUST_PROXY_HEADERS=true` and `TRUSTED_PROXY_IPS=<proxy_ip_list>` **only** when running behind a known reverse proxy.
-- `MAX_RATE_LIMIT_KEYS` — optional cap for in-process rate-limit keys (default `10000`).
-- `ASSESSMENT_MCQ_ENABLED=false`, `ASSESSMENT_CODING_ENABLED=false`, `ASSESSMENT_AI_INTERVIEW_ENABLED=false` for limited release.
-- `FRONTEND` build-time: set `VITE_API_BASE_URL` or proxy `/api` to the FastAPI backend on the same origin; never set `VITE_VISUAL_PREVIEW=true` in production.
+- `MYSQL_ROOT_PASSWORD`, `MYSQL_HIRING_DB=hiringdatabase` — strong MySQL root password for the private `mysql` container.
+- `DATABASE_URL` — `mysql+pymysql://nextgen_app:<URL_ENCODED_PASSWORD>@mysql:3306/hiringdatabase`.
+- `EXAM_DATABASE_URL` — `mysql+pymysql://nextgen_app:<URL_ENCODED_PASSWORD>@mysql:3306/examdatabase`.
+- `ALLOWED_ORIGINS` — exact HTTPS frontend origin(s), e.g. `https://app.yourdomain.com` (never `*`).
+- `TRUST_PROXY_HEADERS=true` and `TRUSTED_PROXY_IPS=172.28.0.10` (exact static IP of the Caddy `web` container in `docker-compose.prod.yml` — `rate_limit.py` uses exact IP equality, not CIDR ranges).
+- `MAX_RATE_LIMIT_KEYS` — default `10000`.
+- `SUPPORT_EMAIL` — operator support/accommodation contact shown in candidate guidance.
+- `ASSESSMENT_MCQ_ENABLED=false`, `ASSESSMENT_CODING_ENABLED=false`, `ASSESSMENT_AI_INTERVIEW_ENABLED=false`.
+- Build-time frontend: `VITE_API_BASE_URL=/api`; never set `VITE_VISUAL_PREVIEW=true`.
 
-## 2. HTTPS, Reverse Proxy, CORS & Security Headers
-- Terminate TLS (HTTPS) at the reverse proxy (Nginx / Caddy / managed load balancer) and route `/api/*` (stripping `/api` prefix) to Uvicorn/Gunicorn bound internally.
-- Serve `frontend/dist/` with SPA fallback to `index.html`.
-- Keep FastAPI `SecurityHeadersMiddleware` enabled (`X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: strict-origin-when-cross-origin`, `Permissions-Policy: camera=(), microphone=(), geolocation=()`, `Strict-Transport-Security` in production).
-- Add a strict `Content-Security-Policy` at the reverse proxy (especially important while bearer tokens reside in `localStorage`).
-- Enforce request body size limits at the proxy (e.g., `client_max_body_size 6m;`) to complement endpoint-level 5 MB PDF upload limits.
+## 2. Single-Host Networking, HTTPS, CSP & Reverse Proxy
+- **Private ports:** In `docker-compose.prod.yml`, `mysql` (`3306`) and `backend` (`8000`) publish **no host ports** and sit exclusively on the private `internal` bridge network (`172.28.0.0/24`). Only Caddy (`web`) exposes `80` and `443`.
+- **Same-origin SPA + API:** [frontend/Caddyfile](../frontend/Caddyfile) serves compiled static assets from `/srv` with SPA fallback (`try_files {path} /index.html`), strips `/api` via `handle_path /api/*`, and proxies API calls to `backend:8000`.
+- **Security headers & limits:** Caddy sets `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy`, `Permissions-Policy`, strict `Content-Security-Policy` (`connect-src 'self'`), and `request_body { max_size 6MB }` on `/api/*`. FastAPI `SecurityHeadersMiddleware` adds `Strict-Transport-Security` when `ENVIRONMENT=production`.
+- **Rate limiting limitation:** Standard `caddy:2-alpine` does **not** include a Caddy rate-limiting plugin. `backend/Dockerfile` runs **single-worker Uvicorn** so bounded, thread-safe in-process rate limiting ([rate_limit.py](../backend/app/utils/rate_limit.py)) remains accurate. Scaling to multiple workers/instances requires reverse-proxy rate limiting or Redis-backed `slowapi`.
 
-## 3. Database Accounts, Storage & Backups
-- **Least-privilege DB accounts:** Run the API with a DML-only account (`SELECT, INSERT, UPDATE, DELETE`) on the hiring and exam databases only. Use a separate temporary schema-owner account only during explicit provisioning/migrations, then revoke/drop it.
-- **No automatic startup DDL:** App startup performs read-only schema checks only. Note: `backend/app/scripts/migrate_exam_lifecycle.py` targets the local development database (`nextgen_hiring_dev`) and is **not** a production migration runner — review and execute vetted DDL via your production migration process.
-- **Persistent private resume storage:** Mount `RESUME_STORAGE_DIR` (e.g. Docker volume `backend_storage:/app/storage`) outside any public web root. Resumes are served exclusively through authenticated `GET /applicant/resume` and job-owner-restricted `GET /recruiter/applications/{application_id}/resume` (`attachment`, `no-store`, `nosniff`).
-- **Backups & restore verification:** Schedule encrypted backups of both MySQL databases (`hiringdatabase`, `examdatabase`) and the resume storage volume. Periodically verify restores into an isolated staging environment before production upgrades. Document rollback plans alongside every schema change.
+## 3. Database Provisioning, Storage & Migrations
+- **One MySQL 8 instance, two logical schemas:** `hiringdatabase` (18 tables) and `examdatabase` (2 tables).
+- **Explicit provisioning procedure (never bypass `init_db.py` production guards):**
+  1. Start `mysql` only: `docker compose -f docker-compose.prod.yml up -d mysql`.
+  2. Review [provision_prod_schemas.sql](../backend/scripts/provision_prod_schemas.sql), replace password placeholders and host pattern (`'172.28.0.%'`), and run it as MySQL `root` inside the `mysql` container to create both schemas, the DML-only `nextgen_app` runtime user (`SELECT, INSERT, UPDATE, DELETE`), and temporarily `nextgen_migrate`.
+  3. Generate and review exact table-creation DDL from an isolated staging/dev database initialized via `init_db.py` (never bypass `init_db.py`'s `ENVIRONMENT=production` guard, and note `migrate_exam_lifecycle.py` targets local `nextgen_hiring_dev` only):
+     ```bash
+     # On an isolated staging/dev MySQL initialized with init_db.py --apply:
+     mysqldump --no-data --single-transaction --databases nextgen_hiring_dev nextgen_exam_dev > reviewed_schema.sql
+     # Review reviewed_schema.sql (18 + 2 tables) and update schema names to hiringdatabase / examdatabase.
+     ```
+  4. Apply `reviewed_schema.sql` and review [add_indexes.sql](../backend/scripts/add_indexes.sql) using the temporary `nextgen_migrate` account (`mysql -u nextgen_migrate -p < reviewed_schema.sql`).
+  5. **Drop `nextgen_migrate`** immediately after schema provisioning and verify `SHOW GRANTS FOR 'nextgen_app'@'172.28.0.%'`.
+- **Private resume storage:** `backend_storage` mounts `/app/storage` inside `backend` (`RESUME_STORAGE_DIR=/app/storage/resumes`) outside any public web root. Resumes are served solely via authenticated endpoints (`attachment`, `no-store`, `nosniff`).
 
-## 4. Startup & Health/Readiness Checks
-- Liveness probe: `GET /health` -> HTTP `200` (`{"status": "ok"}`).
-- Readiness probe: `GET /ready` -> HTTP `200` when both databases are reachable and schema-compatible, `503` otherwise. In `ENVIRONMENT=production`, responses omit DB targets, schema names, missing tables/columns, and internal errors.
-- Note on `docker-compose.yml`: uses `backend/scripts/init_databases.sql` (dev bootstrap) and runs `npm run dev` on port `5173`. Use a dedicated production compose/orchestration manifest with compiled static assets and private DB/Redis networks.
+## 4. Startup, Health & Smoke Checks
+```bash
+# Build and start Caddy web proxy + single-worker FastAPI backend + private MySQL 8
+docker compose -f docker-compose.prod.yml up -d --build
 
-## 5. Rate Limiting & Authentication Trade-offs
-- **Single-process rate limiting:** `backend/app/utils/rate_limit.py` is bounded (`MAX_RATE_LIMIT_KEYS`), thread-safe, and never evicts active keys (fails closed with `429` at capacity). However, each Uvicorn/Gunicorn worker keeps an independent in-memory dictionary. For multi-worker or multi-instance production deployments, enforce shared rate limiting at the reverse proxy or migrate to Redis-backed `slowapi`.
-- **Bearer token storage:** The frontend stores only the JWT access token in `localStorage` (no `user` object). Combined with strict XSS controls and proxy CSP, this works for initial release; HttpOnly cookie auth is deferred to post-release hardening.
-- **Password recovery / support:** Self-service password reset is not implemented (`ForgotPassword.tsx` displays an honest notice). Provide a manual support/admin reset runbook before onboarding external users.
+# Verify service health
+docker compose -f docker-compose.prod.yml ps
+```
+- Liveness probe (via Caddy): `GET https://<domain>/api/health` -> HTTP `200` (`{"status":"ok"}`).
+- Readiness probe (via Caddy): `GET https://<domain>/api/ready` -> HTTP `200` (`{"ready":true,"environment":"production","checks":{"database":"ok","exam_database":"ok","redis":"degraded"}}`), omitting DB targets, schema names, missing tables/columns, and raw errors.
+- Smoke checks: `/login` renders, login/me succeeds, SPA deep link reload (e.g. `/applicant/jobs`) resolves without 404, unauthorized route redirects cleanly.
 
-## 6. Recruitment Privacy, Data Retention & Optional ATS
-- **Disabled monitoring:** Legacy behavioral tracking, camera/mic ingestion, proctoring logs, punitive warnings, and automated decision re-scoring remain unconditionally disabled (`HTTP 503`).
-- **Human-in-the-loop:** All hiring/rejection decisions are human-initiated and terminal under strict first-writer-wins locking. Private accommodation reasons in `AuditLog` are excluded from `GET /exam/sessions` and recruiter endpoints.
-- **Data retention:** Define retention and deletion policies for applicant profiles, resumes, applications, interview records, and audit logs before accepting real candidate data.
-- **Optional ATS ML dependencies:** `numpy`, `torch`, `sentence-transformers`, and `pdfplumber` are listed in `backend/requirements.txt` for ATS scoring, but are not installed in the minimal dev venv (`test_ats_logic.py::test_logic` fails accordingly). When unavailable, ATS fails gracefully without fabricating scores.
+## 5. Backups, Verified Restore & Rollback
+- **Automated dumps:** Use [backup.sh](../backend/scripts/backup.sh) (backs up `hiringdatabase`, `examdatabase`, and `/app/storage` with SHA-256 checksums) and copy archives off-host with encryption.
+- **Restore verification (required before go-live):** Practice restoring `hiringdatabase.sql.gz`, `examdatabase.sql.gz`, and `storage.tar.gz` into an isolated staging environment and verify table counts (18 + 2) plus `/api/ready`.
+- **Rollback:** Keep the previous container image tag and pre-upgrade DB dump; to roll back, stop `web`/`backend`, restore the pre-upgrade dump + `backend_storage` snapshot if schema/data changed, and redeploy the prior image tag.
+
+## 6. ATS Dependency Limitation & Recruitment Scope
+> [!WARNING]
+> **Minimal deployment is demonstration-only unless the ATS workflow is separately resolved:** `backend/Dockerfile` installs [requirements-core.txt](../backend/requirements-core.txt), which omits `torch`, `sentence-transformers`, `numpy`, `scikit-learn`, and `pdfplumber` (and excludes unused Whisper/Celery). When these optional ATS dependencies are absent, submitting an application fails ATS scoring gracefully **and leaves new applications in `Pending` (`eligibility_status=0`)**, which limits downstream recruiter workflows that depend on ATS screening/shortlisting. Do **not** describe the full end-to-end recruitment pipeline as operational unless the ATS workflow is separately resolved and verified.
+
+- **Disabled features:** All assessment flags stay `false`; legacy monitoring/proctoring/audio endpoints stay unconditionally `HTTP 503`.
+- **Password recovery:** Self-service password reset is not implemented (`ForgotPassword.tsx` shows an operator notice); establish an admin/support reset procedure before onboarding external users.
+- **Redis:** Intentionally omitted from `docker-compose.prod.yml` because Celery/behavioral buffering is disabled and single-worker Uvicorn handles in-process rate limiting.
 
 ## 7. Release Gates: Limited Release vs. Full Assessment Activation
 | Gate | Limited Release (Assessments Disabled) | Full Assessment Activation |
 | --- | --- | --- |
-| `ENVIRONMENT=production`, strong `SECRET_KEY`, HTTPS, `ALLOWED_ORIGINS`, CSP | Required | Required |
-| Least-privilege DB accounts, encrypted backups & tested restore | Required | Required |
-| Persistent private resume volume | Required | Required |
-| `ASSESSMENT_*_ENABLED=false` | Required | — |
-| Real end-to-end **Judge0** sandbox & resource-limit testing | Not required | **Required** |
-| Real end-to-end **Ollama** evaluation timeout/failure testing | Not required | **Required** |
-| Privacy/consent sign-off & retention policy | Recommended / required by policy | **Required** |
-
-## 8. Known Limitations & Remaining Verification Items
-- Job-level closures (`PUT /recruiter/jobs/{job_id}/close`) are not written to `AuditLog` because `AuditLog` requires an `application_id` FK.
-- Self-service password reset, full job edit/delete, DB-level composite unique constraints, and durable server-side idempotency keys remain deferred.
-- Remaining manual browser checks blocked by MCP `evaluate_script` policy (exhaustive `scrollWidth` overflow sweep across untested viewports, FPS/reduced-motion timing, browser-vs-server timezone override) remain documented in [stage-8-verification.md](stage-8-verification.md).
+| Explicit secrets, HTTPS (`SITE_ADDRESS`), CSP, `ALLOWED_ORIGINS`, proxy IPs | **Required** | **Required** |
+| Two-schema MySQL 8 + DML-only `nextgen_app` + tested backup/restore | **Required** | **Required** |
+| Private `backend_storage` volume & password-reset support runbook | **Required** | **Required** |
+| `ASSESSMENT_*_ENABLED=false` | **Required** | — |
+| ATS ML stack (`requirements.txt` / dedicated worker) or manual screening policy | Decide / document (`Pending` if core-only) | Required if ATS screening needed |
+| Live end-to-end **Judge0** sandbox + **Ollama** timeout/quality verification | Not required | **Required** |
+| Privacy disclosure, consent & data-retention sign-off | Policy-dependent | **Required** |
