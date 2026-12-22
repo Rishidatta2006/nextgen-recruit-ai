@@ -1,6 +1,6 @@
-import React, { useEffect, lazy, Suspense } from 'react';
+import React, { useEffect, useState, lazy, Suspense } from 'react';
 import { BrowserRouter, Routes, Route, Navigate, useLocation } from 'react-router-dom';
-import { MotionConfig } from 'motion/react';
+import { AnimatePresence, MotionConfig } from 'motion/react';
 import { useAuth } from './context/authContextValue';
 import { LoadingScreen } from './components/LoadingScreen';
 import { Logo } from './components/Logo';
@@ -570,14 +570,71 @@ export default function App() {
   const isPreview =
     isPublicPortfolioDemoEnabled() || isVisualPreviewLocation(window.location.pathname);
 
+  // Show the original LoadingScreen once on initial landing-page load / full refresh
+  // in both normal and public portfolio builds while Home & fonts/assets finish loading.
+  const [landingLoaderActive, setLandingLoaderActive] = useState<boolean>(
+    () => window.location.pathname === '/'
+  );
+
+  useEffect(() => {
+    if (!landingLoaderActive) return;
+
+    let cancelled = false;
+    let rafId = 0;
+
+    const finish = () => {
+      if (cancelled) return;
+      rafId = window.requestAnimationFrame(() => {
+        if (!cancelled) {
+          setLandingLoaderActive(false);
+        }
+      });
+    };
+
+    const windowLoaded =
+      document.readyState === 'complete'
+        ? Promise.resolve()
+        : new Promise<void>((resolve) => {
+            window.addEventListener('load', () => resolve(), { once: true });
+          });
+
+    const fontsReady =
+      typeof document.fonts?.ready?.then === 'function'
+        ? document.fonts.ready.then(() => undefined, () => undefined)
+        : Promise.resolve();
+
+    const homeChunkReady = import('./pages/Home').then(
+      () => undefined,
+      () => undefined
+    );
+
+    // Fail-open cap ensures the loader can never stall indefinitely if an asset hangs.
+    const safetyTimer = window.setTimeout(finish, 2500);
+
+    Promise.all([windowLoaded, fontsReady, homeChunkReady]).then(finish);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(safetyTimer);
+      if (rafId) window.cancelAnimationFrame(rafId);
+    };
+  }, [landingLoaderActive]);
+
+  const showSessionLoader = !isPreview && status === 'initializing';
+
   return (
     <MotionConfig reducedMotion="user">
-      {!isPreview && status === 'initializing' ? (
+      {showSessionLoader ? (
         <LoadingScreen statusText="Verifying session" />
       ) : (
-        <BrowserRouter>
-          <ScrollAndRoutes />
-        </BrowserRouter>
+        <>
+          <AnimatePresence>
+            {landingLoaderActive && <LoadingScreen key="initial-landing-loader" />}
+          </AnimatePresence>
+          <BrowserRouter>
+            <ScrollAndRoutes />
+          </BrowserRouter>
+        </>
       )}
     </MotionConfig>
   );
