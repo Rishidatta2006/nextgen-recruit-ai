@@ -31,16 +31,16 @@ export function AdminDistributionBars({
       aria-label={title}
       className="bg-surface/95 border border-border rounded-xl p-6 space-y-5"
     >
-      <div className="flex flex-wrap items-start justify-between gap-2">
-        <div className="space-y-0.5 min-w-0">
+      <div className="flex items-start justify-between gap-4">
+        <div className="space-y-0.5 min-w-0 flex-1">
           <h2 className="text-base font-semibold text-text-main">{title}</h2>
           <p className="text-xs text-text-muted leading-relaxed">{subtitle}</p>
         </div>
         <div className="text-right shrink-0">
-          <div className="text-lg font-bold font-mono text-text-main tabular-nums">
+          <div className="text-lg font-bold font-mono text-text-main tabular-nums leading-tight">
             {formatAdminCount(total)}
           </div>
-          <div className="text-xs text-text-muted">{totalLabel}</div>
+          <div className="text-xs text-text-muted whitespace-nowrap">{totalLabel}</div>
         </div>
       </div>
 

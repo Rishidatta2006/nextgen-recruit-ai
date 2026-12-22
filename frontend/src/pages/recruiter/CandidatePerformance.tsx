@@ -61,6 +61,16 @@ interface ActionNotice {
   message: string;
 }
 
+interface PendingUncertainContext {
+  key: string;
+  kind: PendingConfirmAction['kind'];
+  preStatus: string | null;
+  preInterviewId: number | null;
+  preInterviewTime: string | null;
+  preAiDecision: string | null;
+  verifiedUnchanged: boolean;
+}
+
 function formatInterviewStatusLabel(status: string): string {
   const cleaned = status.trim().toLowerCase();
   if (cleaned === 'scheduled') return 'Scheduled';
@@ -154,7 +164,11 @@ export function LiveRecruiterCandidatePerformance() {
   const actionNotice = noticeState.key === routeKey ? noticeState.notice : null;
 
   const [uncertainLockKey, setUncertainLockKey] = useState<string | null>(null);
+  const [uncertainContext, setUncertainContext] = useState<PendingUncertainContext | null>(null);
+  const uncertainContextRef = useRef<PendingUncertainContext | null>(null);
   const isUncertainLocked = uncertainLockKey === routeKey;
+  const activeUncertain =
+    uncertainContext && uncertainContext.key === routeKey ? uncertainContext : null;
 
   const [attestedKey, setAttestedKey] = useState<string | null>(null);
   const hasInterviewAttestation = attestedKey === routeKey;
@@ -346,9 +360,98 @@ export function LiveRecruiterCandidatePerformance() {
         setAiError(formatRecruiterApiError(aiRes.reason, 'interviews_load').message);
       }
 
-      // Clear uncertain-mutation lock only after an authoritative refresh of both sources succeeds.
-      if (appsRes.status === 'fulfilled' && ivsRes.status === 'fulfilled') {
-        setUncertainLockKey((prev) => (prev === routeKey ? null : prev));
+      // Clear uncertain-mutation lock AND stale uncertain banner only when all
+      // sources required for the interrupted mutation succeed AND the refreshed
+      // authoritative server state reconciles a change from pre-mutation state.
+      const pendingUncertain = uncertainContextRef.current;
+      if (pendingUncertain && pendingUncertain.key === routeKey) {
+        const needsInterviews =
+          pendingUncertain.kind === 'schedule' ||
+          pendingUncertain.kind === 'reschedule' ||
+          pendingUncertain.kind === 'post_result' ||
+          pendingUncertain.kind === 'ai_decision';
+        const needsAi = pendingUncertain.kind === 'ai_decision';
+        const requiredSucceeded =
+          appsRes.status === 'fulfilled' &&
+          (!needsInterviews || ivsRes.status === 'fulfilled') &&
+          (!needsAi || aiRes.status === 'fulfilled');
+
+        if (requiredSucceeded) {
+          const refreshedCandidate =
+            applicationId !== null
+              ? appsRes.value.applicants.find((a) => a.application_id === applicationId) ?? null
+              : null;
+          const refreshedPartition =
+            ivsRes.status === 'fulfilled' && applicationId !== null
+              ? partitionCandidateInterviews(ivsRes.value, applicationId, refreshedCandidate)
+              : null;
+          const refreshedStatus = refreshedCandidate
+            ? `${refreshedCandidate.pipeline_stage}|${refreshedCandidate.recruiter_decision ?? ''}|${refreshedCandidate.interview_decision ?? ''}`
+            : null;
+          const refreshedInterviewId =
+            refreshedPartition?.activeInterview?.interview_id ??
+            refreshedCandidate?.latest_interview_id ??
+            null;
+          const refreshedInterviewTime =
+            refreshedPartition?.activeInterview?.time ??
+            (refreshedCandidate?.interview_scheduled ? refreshedCandidate.interview_time : null);
+          const refreshedAiDecision =
+            aiRes.status === 'fulfilled' ? aiRes.value?.recruiter_decision ?? null : null;
+
+          const reconciled = (() => {
+            if (pendingUncertain.kind === 'invite' || pendingUncertain.kind === 'pre_reject') {
+              return refreshedStatus !== pendingUncertain.preStatus;
+            }
+            if (pendingUncertain.kind === 'schedule') {
+              return (
+                refreshedInterviewId !== pendingUncertain.preInterviewId ||
+                refreshedStatus !== pendingUncertain.preStatus
+              );
+            }
+            if (pendingUncertain.kind === 'reschedule') {
+              return (
+                refreshedInterviewTime !== pendingUncertain.preInterviewTime ||
+                refreshedInterviewId !== pendingUncertain.preInterviewId
+              );
+            }
+            if (pendingUncertain.kind === 'ai_decision') {
+              return (
+                refreshedAiDecision !== pendingUncertain.preAiDecision ||
+                refreshedStatus !== pendingUncertain.preStatus
+              );
+            }
+            return refreshedStatus !== pendingUncertain.preStatus;
+          })();
+
+          if (reconciled) {
+            uncertainContextRef.current = null;
+            setUncertainContext(null);
+            setUncertainLockKey((prev) => (prev === routeKey ? null : prev));
+            setNoticeState({
+              key: routeKey,
+              notice: {
+                tone: 'success',
+                message:
+                  'Server status refreshed and reconciled: the interrupted action outcome is now reflected in the current record.',
+              },
+            });
+          } else {
+            const updated: PendingUncertainContext = {
+              ...pendingUncertain,
+              verifiedUnchanged: true,
+            };
+            uncertainContextRef.current = updated;
+            setUncertainContext(updated);
+            setNoticeState({
+              key: routeKey,
+              notice: {
+                tone: 'uncertain',
+                message:
+                  'Refreshed server state matches the state before the interrupted action. The request may still be processing or may not have reached the server. Verify before unlocking controls.',
+              },
+            });
+          }
+        }
       }
     } finally {
       if (
@@ -581,6 +684,20 @@ export function LiveRecruiterCandidatePerformance() {
         });
         await reload();
       } else if (mapped.isUncertainOutcome) {
+        const nextUncertain: PendingUncertainContext = {
+          key: routeKey,
+          kind: activeAction.kind,
+          preStatus: `${candidate.pipeline_stage}|${candidate.recruiter_decision ?? ''}|${candidate.interview_decision ?? ''}`,
+          preInterviewId:
+            interviewPartition.activeInterview?.interview_id ?? candidate.latest_interview_id ?? null,
+          preInterviewTime:
+            interviewPartition.activeInterview?.time ??
+            (candidate.interview_scheduled ? candidate.interview_time : null),
+          preAiDecision: aiDetail?.recruiter_decision ?? null,
+          verifiedUnchanged: false,
+        };
+        uncertainContextRef.current = nextUncertain;
+        setUncertainContext(nextUncertain);
         setUncertainLockKey(routeKey);
         setNoticeState({
           key: routeKey,
@@ -847,14 +964,31 @@ export function LiveRecruiterCandidatePerformance() {
                     <span>{actionNotice.message}</span>
                   </div>
                   {actionNotice.tone === 'uncertain' && (
-                    <button
-                      type="button"
-                      onClick={() => void reload()}
-                      disabled={isResolving || isMutating}
-                      className="px-3 py-1.5 rounded-lg border border-border bg-surface text-xs font-medium text-text-main hover:bg-surface-hover disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
-                    >
-                      Refresh current status
-                    </button>
+                    <div className="flex flex-wrap items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => void reload()}
+                        disabled={isResolving || isMutating}
+                        className="px-3 py-1.5 rounded-lg border border-border bg-surface text-xs font-medium text-text-main hover:bg-surface-hover disabled:opacity-50 whitespace-nowrap cursor-pointer"
+                      >
+                        Refresh current status
+                      </button>
+                      {activeUncertain?.verifiedUnchanged && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            uncertainContextRef.current = null;
+                            setUncertainContext(null);
+                            setUncertainLockKey((prev) => (prev === routeKey ? null : prev));
+                            setNoticeState({ key: routeKey, notice: null });
+                          }}
+                          disabled={isResolving || isMutating}
+                          className="px-3 py-1.5 rounded-lg border border-border bg-surface text-xs font-medium text-text-muted hover:text-text-main hover:bg-surface-hover disabled:opacity-50 whitespace-nowrap cursor-pointer"
+                        >
+                          I have verified — unlock
+                        </button>
+                      )}
+                    </div>
                   )}
                 </div>
               )}

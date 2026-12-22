@@ -219,40 +219,50 @@ def readiness():
     Returns 200 if both databases are reachable and compatible, 503 otherwise.
     """
     schema_report = validate_startup_schemas(engine, exam_engine)
-    checks: dict = {
-        "database": schema_report["hiring_db"]["status"],
-        "exam_database": schema_report["exam_db"]["status"],
-        "hiring_db_detail": {
-            "target": schema_report["hiring_db"]["target"],
-            "missing_tables": schema_report["hiring_db"]["missing_tables"],
-            "missing_columns": schema_report["hiring_db"]["missing_columns"],
-        },
-        "exam_db_detail": {
-            "target": schema_report["exam_db"]["target"],
-            "missing_tables": schema_report["exam_db"]["missing_tables"],
-            "missing_columns": schema_report["exam_db"]["missing_columns"],
-        },
-    }
+    env_name = os.environ.get("ENVIRONMENT", ENVIRONMENT).lower()
+    is_prod = env_name == "production"
 
     # Check Redis (optional — degraded mode acceptable)
+    redis_status = "unavailable (degraded mode)"
     try:
         from app.config.redis_config import get_redis
         r = get_redis()
         if r:
             r.ping()
-            checks["redis"] = "ok"
-        else:
-            checks["redis"] = "unavailable (degraded mode)"
+            redis_status = "ok"
     except Exception:
-        checks["redis"] = "unavailable (degraded mode)"
+        redis_status = "unavailable (degraded mode)"
 
     is_healthy = bool(schema_report["ready"])
+
+    if is_prod:
+        checks: dict = {
+            "database": "ok" if schema_report["hiring_db"]["status"] == "compatible" else "unavailable",
+            "exam_database": "ok" if schema_report["exam_db"]["status"] == "compatible" else "unavailable",
+            "redis": "ok" if redis_status == "ok" else "degraded",
+        }
+    else:
+        checks = {
+            "database": schema_report["hiring_db"]["status"],
+            "exam_database": schema_report["exam_db"]["status"],
+            "hiring_db_detail": {
+                "target": schema_report["hiring_db"]["target"],
+                "missing_tables": schema_report["hiring_db"]["missing_tables"],
+                "missing_columns": schema_report["hiring_db"]["missing_columns"],
+            },
+            "exam_db_detail": {
+                "target": schema_report["exam_db"]["target"],
+                "missing_tables": schema_report["exam_db"]["missing_tables"],
+                "missing_columns": schema_report["exam_db"]["missing_columns"],
+            },
+            "redis": redis_status,
+        }
 
     return JSONResponse(
         status_code=200 if is_healthy else 503,
         content={
             "ready": is_healthy,
-            "environment": ENVIRONMENT,
+            "environment": env_name,
             "checks": checks,
         },
     )
