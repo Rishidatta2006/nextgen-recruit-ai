@@ -1,5 +1,6 @@
 import { Link } from 'react-router-dom';
 import { Logo } from './Logo';
+import { isPublicPortfolioDemoEnabled } from '../lib/demoMode';
 
 export function Footer() {
   return (
@@ -22,12 +23,18 @@ export function Footer() {
             <h4 className="text-sm font-semibold text-text-main mb-3">Portals</h4>
             <ul className="space-y-2.5 text-sm text-text-muted">
               <li>
-                <Link to="/applicant/dashboard" className="hover:text-text-main transition-colors">
+                <Link
+                  to={isPublicPortfolioDemoEnabled() ? '/__preview/applicant/dashboard' : '/applicant/dashboard'}
+                  className="hover:text-text-main transition-colors"
+                >
                   Applicant portal
                 </Link>
               </li>
               <li>
-                <Link to="/recruiter/dashboard" className="hover:text-text-main transition-colors">
+                <Link
+                  to={isPublicPortfolioDemoEnabled() ? '/__preview/recruiter/dashboard' : '/recruiter/dashboard'}
+                  className="hover:text-text-main transition-colors"
+                >
                   Recruiter portal
                 </Link>
               </li>
@@ -38,8 +45,11 @@ export function Footer() {
             <h4 className="text-sm font-semibold text-text-main mb-3">Access</h4>
             <ul className="space-y-2.5 text-sm text-text-muted">
               <li>
-                <Link to="/login" className="hover:text-text-main transition-colors">
-                  Get started
+                <Link
+                  to={isPublicPortfolioDemoEnabled() ? '/__preview' : '/login'}
+                  className="hover:text-text-main transition-colors"
+                >
+                  {isPublicPortfolioDemoEnabled() ? 'Explore demo' : 'Get started'}
                 </Link>
               </li>
             </ul>

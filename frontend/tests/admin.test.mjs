@@ -515,6 +515,36 @@ describe('admin presentation wording and scope guardrails', () => {
     assert.match(dashSrc, /Review pending jobs/);
     assert.ok(!/Integration pending \(Step 8B-4\)/i.test(dashSrc));
   });
+
+  it('keeps VITE_PUBLIC_PORTFOLIO_DEMO strictly opt-in and isolated from live auth and production builds', () => {
+    const repoRoot = path.resolve(FRONTEND_ROOT, '..');
+    const demoSrc = fs.readFileSync(
+      path.join(FRONTEND_ROOT, 'src/lib/demoMode.ts'),
+      'utf8'
+    );
+    const appSrc = fs.readFileSync(path.join(FRONTEND_ROOT, 'src/App.tsx'), 'utf8');
+    const authCtxSrc = fs.readFileSync(
+      path.join(FRONTEND_ROOT, 'src/context/AuthContext.tsx'),
+      'utf8'
+    );
+
+    assert.match(demoSrc, /import\.meta\.env\.VITE_PUBLIC_PORTFOLIO_DEMO === 'true'/);
+    assert.match(appSrc, /isPublicPortfolioDemoEnabled\(\)/);
+    assert.match(authCtxSrc, /isPublicPortfolioDemoEnabled\(\)/);
+
+    for (const relPath of [
+      'frontend/Dockerfile',
+      'frontend/.env.example',
+      'docker-compose.prod.yml',
+      '.github/workflows/ci.yml',
+    ]) {
+      const content = fs.readFileSync(path.join(repoRoot, relPath), 'utf8');
+      assert.ok(
+        !/VITE_PUBLIC_PORTFOLIO_DEMO\s*[:=]\s*["']?true/i.test(content),
+        `${relPath} must never enable VITE_PUBLIC_PORTFOLIO_DEMO`
+      );
+    }
+  });
 });
 
 const SAMPLE_RV1 = `rv1.${'A'.repeat(43)}`;

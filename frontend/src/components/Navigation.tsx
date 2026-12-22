@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom';
 import { Menu, X } from 'lucide-react';
 import { ThemeToggle } from './ThemeToggle';
 import { Logo } from './Logo';
+import { isPublicPortfolioDemoEnabled } from '../lib/demoMode';
 
 const navLinks = [
   { id: 'overview', label: 'Overview', href: '#overview' },
@@ -106,10 +107,10 @@ export function Navigation() {
         <div className="flex items-center gap-3 shrink-0">
           <ThemeToggle />
           <Link
-            to="/login"
+            to={isPublicPortfolioDemoEnabled() ? '/__preview' : '/login'}
             className="hidden sm:inline-flex items-center justify-center h-9 px-4 text-sm font-semibold bg-primary text-primary-fg hover:bg-primary-hover rounded-lg transition-colors whitespace-nowrap shrink-0"
           >
-            Get started
+            {isPublicPortfolioDemoEnabled() ? 'Interactive Demo' : 'Get started'}
           </Link>
           <button
             type="button"
@@ -150,11 +151,11 @@ export function Navigation() {
           </nav>
           <div className="pt-3 border-t border-border">
             <Link
-              to="/login"
+              to={isPublicPortfolioDemoEnabled() ? '/__preview' : '/login'}
               onClick={() => setMobileOpen(false)}
               className="w-full flex items-center justify-center h-10 text-sm font-semibold bg-primary text-primary-fg rounded-lg hover:bg-primary-hover transition-colors"
             >
-              Get started
+              {isPublicPortfolioDemoEnabled() ? 'Interactive Demo' : 'Get started'}
             </Link>
           </div>
         </div>

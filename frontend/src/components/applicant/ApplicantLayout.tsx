@@ -35,7 +35,8 @@ function PageFallback() {
 
 // Statically gated preview modules — excluded completely from production bundles.
 const PreviewApplicantBundle =
-  import.meta.env.DEV && import.meta.env.VITE_VISUAL_PREVIEW === 'true'
+  (import.meta.env.DEV && import.meta.env.VITE_VISUAL_PREVIEW === 'true') ||
+  import.meta.env.VITE_PUBLIC_PORTFOLIO_DEMO === 'true'
     ? lazy(async () => {
         const [ctxMod, dashMod, jobsMod, appsMod, profMod, ivMod] = await Promise.all([
           import('../../context/ApplicantDataContext'),
