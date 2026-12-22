@@ -453,3 +453,68 @@ def test_human_recruiter_decision_writes_audit_log_atomically(env):
         assert fresh2.query(AuditLog).filter(AuditLog.application_id == a2.application_id).count() == 0
     finally:
         fresh2.close()
+
+
+def test_step10b_recruiter_decision_detail_coverage_and_privacy(env):
+    """
+    Step 10B: GET /ai-interview/recruiter/session/{id}/decision-detail
+    exposes evaluation_coverage / evaluation_available honestly (counting 0.0 as evaluated),
+    and withholds numeric AI scores, timing/accommodation clues, and surveillance fields.
+    """
+    c, db, hdr, u, p, j, a = (
+        env["client"], env["db"], env["hdr"], env["users"], env["profiles"], env["job"], env["app"]
+    )
+    sess = AIInterviewSession(
+        application_id=a.application_id,
+        applicant_id=p["a"].applicant_id,
+        job_id=j.job_id,
+        status="completed",
+        total_questions=2,
+        max_questions=2,
+        trust_score=12.0,
+        risk_level="HIGH",
+        hiring_signal="Do Not Hire",
+    )
+    db.add(sess)
+    db.commit()
+    db.add_all([
+        AIInterviewAnswer(
+            session_id=sess.session_id,
+            question_number=1,
+            question_text="Describe your FastAPI experience.",
+            question_type="technical",
+            transcript="I built REST APIs.",
+            score=0.0,  # legitimate zero IS evaluated
+            time_allowed_s=90,
+            time_used_s=120,
+            time_expired=True,
+        ),
+        AIInterviewAnswer(
+            session_id=sess.session_id,
+            question_number=2,
+            question_text="How do you debug production issues?",
+            question_type="problem_solving",
+            transcript="I inspect structured logs.",
+            score=None,  # AI unavailable
+        ),
+    ])
+    db.commit()
+
+    resp = c.get(f"/ai-interview/recruiter/session/{sess.session_id}/decision-detail", headers=hdr(u["rec"]))
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["total_answers"] == 2
+    assert data["evaluated_answers"] == 1
+    assert data["evaluation_coverage"] == "partial"
+    assert data["trust_score"] is None
+    assert data["risk_level"] is None
+    assert data["hiring_signal"] is None
+    assert data["total_warnings"] is None
+
+    ans1, ans2 = data["answers"]
+    assert ans1["evaluation_available"] is True
+    assert ans2["evaluation_available"] is False
+    assert "time_used_s" not in ans1
+    assert "time_expired" not in ans1
+    assert "time_allowed_s" not in ans1
+    assert all(v is None for v in ans1["scores"].values())

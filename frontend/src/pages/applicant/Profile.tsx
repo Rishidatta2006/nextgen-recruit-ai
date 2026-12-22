@@ -17,6 +17,7 @@ import {
 import { useAuth } from '../../context/authContextValue';
 import {
   createApplicantProfile,
+  downloadOwnResume,
   fetchApplicantProfile,
   updateApplicantProfile,
   uploadApplicantResume,
@@ -613,8 +614,8 @@ export function LiveApplicantProfile() {
           <div>
             <h2 className="text-base font-semibold text-text-main">Resume (PDF only)</h2>
             <p className="text-xs text-text-muted mt-0.5">
-              Accepted format: PDF (.pdf) up to 5 MB. Resume deletion and download endpoints are
-              not currently available.
+              Accepted format: PDF (.pdf) up to 5 MB. Resume replacement and authenticated download
+              are supported.
             </p>
           </div>
           <input
@@ -664,14 +665,31 @@ export function LiveApplicantProfile() {
         )}
 
         {hasResume ? (
-          <div className="flex items-center gap-3 px-4 py-3 rounded-lg bg-surface-subtle border border-border">
-            <FileText className="w-4 h-4 text-primary shrink-0" aria-hidden="true" />
-            <div className="min-w-0">
-              <div className="text-sm font-medium text-text-main">PDF resume uploaded</div>
-              <div className="text-xs text-text-muted">
-                Stored on the server for your account. Upload a new PDF to replace it.
+          <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 rounded-lg bg-surface-subtle border border-border">
+            <div className="flex items-center gap-3 min-w-0">
+              <FileText className="w-4 h-4 text-primary shrink-0" aria-hidden="true" />
+              <div className="min-w-0">
+                <div className="text-sm font-medium text-text-main">PDF resume uploaded</div>
+                <div className="text-xs text-text-muted">
+                  Stored on the server for your account. Upload a new PDF to replace it.
+                </div>
               </div>
             </div>
+            <button
+              type="button"
+              onClick={() => {
+                setResumeFeedback(null);
+                void downloadOwnResume().catch((err) => {
+                  setResumeFeedback({
+                    ok: false,
+                    message: normalizeApiError(err).message,
+                  });
+                });
+              }}
+              className="px-3 py-1.5 rounded-lg border border-border bg-surface text-xs font-medium text-text-main hover:bg-surface-hover transition-colors whitespace-nowrap cursor-pointer"
+            >
+              Download PDF
+            </button>
           </div>
         ) : (
           <div className="px-4 py-6 rounded-lg border border-dashed border-border text-center text-sm text-text-muted">

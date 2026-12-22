@@ -350,7 +350,7 @@ def get_recruiter_jobs(
         {
             "job_id": job.job_id,
             "title": job.title,
-            "status": status_map.get(job.status, "Pending Approval"),
+            "status": status_map.get(job.status, "Unknown"),
             "total_applicants": total_by_job[job.job_id],
             "ats_passed_applicants": ats_passed_by_job[job.job_id],
             "qualified_applicants": qualified_by_job[job.job_id],
@@ -363,6 +363,118 @@ def get_recruiter_jobs(
     ]
 
     return {"success": True, "data": result}
+
+
+@router.put("/jobs/{job_id}/close")
+def close_recruiter_job(
+    job_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """
+    Close an approved job posting owned by the authenticated recruiter.
+
+    Only Approved (1) -> Closed (3) transitions are permitted. Serializes with
+    concurrent POST /applicant/apply/{job_id} via FOR UPDATE on the Job row.
+    Preserves historical applications and ongoing candidate workflows.
+
+    Audit limitation: AuditLog requires an application_id foreign key, so
+    job-level closures do not fabricate application-level audit rows.
+    """
+    if current_user.role != "recruiter":
+        raise HTTPException(status_code=403, detail="Only recruiters can close jobs.")
+
+    recruiter_profile = db.query(RecruiterProfile).filter(
+        RecruiterProfile.user_id == current_user.user_id
+    ).first()
+    if not recruiter_profile:
+        raise HTTPException(status_code=404, detail="Recruiter profile not found.")
+    recruiter_id = recruiter_profile.recruiter_id
+
+    db.rollback()
+    job = (
+        db.query(Job)
+        .filter(Job.job_id == job_id)
+        .with_for_update()
+        .populate_existing()
+        .first()
+    )
+    if not job:
+        db.rollback()
+        raise HTTPException(status_code=404, detail="Job not found.")
+    if job.recruiter_id != recruiter_id:
+        db.rollback()
+        raise HTTPException(status_code=403, detail="This job does not belong to your account.")
+    if job.status == 3:
+        db.rollback()
+        raise HTTPException(status_code=409, detail="Job is already closed.")
+    if job.status != 1:
+        db.rollback()
+        raise HTTPException(
+            status_code=409,
+            detail="Only approved job postings can be closed.",
+        )
+
+    job.status = 3
+    try:
+        db.commit()
+    except Exception:
+        db.rollback()
+        logger.error("[RECRUITER] Failed to close job_id=%d", job_id)
+        raise HTTPException(status_code=500, detail="Failed to close job posting.")
+
+    return {
+        "success": True,
+        "message": "Job closed. Existing applications and ongoing workflows are preserved.",
+        "data": {"job_id": job_id, "status": "Closed"},
+    }
+
+
+@router.get("/applications/{application_id}/resume")
+def download_candidate_resume(
+    application_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """
+    Authorized attachment download of a candidate's PDF resume.
+    Restricted strictly to recruiters who own the job applied to.
+    """
+    if current_user.role != "recruiter":
+        raise HTTPException(status_code=403, detail="Only recruiters can download candidate resumes.")
+
+    recruiter_profile = db.query(RecruiterProfile).filter(
+        RecruiterProfile.user_id == current_user.user_id
+    ).first()
+    if not recruiter_profile:
+        raise HTTPException(status_code=404, detail="Recruiter profile not found.")
+
+    application = db.query(Application).filter(
+        Application.application_id == application_id
+    ).first()
+    if not application:
+        raise HTTPException(status_code=404, detail="Application not found.")
+
+    job = db.query(Job).filter(
+        Job.job_id == application.job_id,
+        Job.recruiter_id == recruiter_profile.recruiter_id,
+    ).first()
+    if not job:
+        raise HTTPException(status_code=403, detail="This application does not belong to your job posting.")
+
+    applicant_profile = db.query(ApplicantProfile).filter(
+        ApplicantProfile.applicant_id == application.applicant_id
+    ).first()
+    if not applicant_profile or not applicant_profile.resume_path:
+        raise HTTPException(status_code=404, detail="No resume is on file for this candidate.")
+
+    from app.config import ats_config
+    from app.utils.file_validation import build_safe_resume_download_response
+    return build_safe_resume_download_response(
+        resume_path=applicant_profile.resume_path,
+        storage_dir=ats_config.RESUME_STORAGE_DIR,
+        download_filename=f"application_{application_id}_resume.pdf",
+    )
 
 
 # ── GET /recruiter/applicants/{job_id} ───────────────────────────────────────

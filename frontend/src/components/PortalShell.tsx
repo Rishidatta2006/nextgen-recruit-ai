@@ -10,6 +10,7 @@ import {
 } from 'lucide-react';
 import { Logo } from './Logo';
 import { ThemeToggle } from './ThemeToggle';
+import { NotificationBell } from './NotificationBell';
 import { ParticleBackground } from './ParticleBackground';
 
 export interface PortalNavItem {
@@ -301,6 +302,7 @@ export function PortalShell({
           </div>
 
           <div className="flex items-center gap-3 shrink-0">
+            <NotificationBell />
             <ThemeToggle />
             <div className="h-6 w-px bg-border hidden sm:block" aria-hidden="true" />
             <div className="flex items-center gap-2.5">

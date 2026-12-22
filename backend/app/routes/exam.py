@@ -37,6 +37,7 @@ from app.models.question_bank import QuestionBank
 from app.models.coding_question import CodingQuestion
 from app.models.coding_submission import CodingSubmission
 from app.schemas.exam_schema import (
+    ExamMcqSummary,
     ExamStartResponse,
     ExamSessionResponse,
     ExtendDeadlineRequest,
@@ -115,6 +116,34 @@ def _select_durable_coding_question_id(exam_db: Session) -> int | None:
         if ok:
             return q.id
     return None
+
+
+def _build_verified_mcq_summary(db: Session, exam_id: int) -> ExamMcqSummary | None:
+    """
+    Build a persisted MCQ summary only when exactly one valid ExamResult row
+    exists for exam_id. Preserves legitimate zero scores and omits ambiguous or
+    incomplete rows without exposing answer keys.
+    """
+    rows = db.query(ExamResult).filter(ExamResult.exam_id == exam_id).all()
+    if len(rows) != 1:
+        return None
+    er = rows[0]
+    if (
+        er.score is None
+        or er.total_questions is None
+        or er.total_questions <= 0
+        or er.score < 0
+        or er.score > er.total_questions
+        or er.percentage is None
+        or er.status not in ("pass", "fail")
+    ):
+        return None
+    return ExamMcqSummary(
+        score=er.score,
+        total_questions=er.total_questions,
+        percentage=er.percentage,
+        status=er.status,
+    )
 
 
 # ── Helper: rebuild question list from stored exam_questions ─────────────────
@@ -453,9 +482,7 @@ def get_exam_session(
         )
 
     if status_val == "submitted" or phase_val == "completed":
-        exam_result = db.query(ExamResult).filter(
-            ExamResult.exam_id == exam_session.exam_id
-        ).first()
+        mcq_summary = _build_verified_mcq_summary(db, exam_session.exam_id)
         return ExamSessionResponse(
             exam_id=exam_session.exam_id,
             application_id=application_id,
@@ -463,11 +490,13 @@ def get_exam_session(
             assessment_phase="completed",
             has_coding_phase=has_coding,
             expires_at=_format_utc_iso(exam_session.expires_at),
-            total_questions=exam_result.total_questions if exam_result else 0,
+            total_questions=mcq_summary.total_questions if mcq_summary else 0,
             questions=[],  # No questions returned after submission
+            mcq_result=mcq_summary,
         )
 
     if phase_val == "coding":
+        mcq_summary = _build_verified_mcq_summary(db, exam_session.exam_id)
         return ExamSessionResponse(
             exam_id=exam_session.exam_id,
             application_id=application_id,
@@ -477,6 +506,7 @@ def get_exam_session(
             expires_at=_format_utc_iso(exam_session.expires_at),
             total_questions=0,
             questions=[],  # MCQ already completed; proceed to coding phase
+            mcq_result=mcq_summary,
         )
 
     # In-progress MCQ phase — re-fetch validated assigned questions
@@ -985,6 +1015,37 @@ def submit_exam(
             else "Exam submitted and awaiting recruiter review."
         ),
     )
+
+
+# ── GET /exam/sessions (superadmin-only read-only lifecycle listing) ─────────
+
+@router.get("/sessions")
+def list_exam_sessions_for_admin(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_role("superadmin")),
+):
+    """
+    Superadmin-only read-only listing of assessment sessions for deadline
+    extension and accommodation management. Excludes private accommodation
+    reasons, answer keys, and candidate surveillance fields.
+    """
+    _ = current_user
+    sessions = db.query(ExamSession).order_by(ExamSession.exam_id.desc()).all()
+    return {
+        "success": True,
+        "data": [
+            {
+                "exam_id": s.exam_id,
+                "application_id": s.application_id,
+                "status": s.status.value if hasattr(s.status, "value") else str(s.status),
+                "assessment_phase": s.assessment_phase or "mcq",
+                "has_coding_phase": s.assigned_coding_question_id is not None,
+                "expires_at": _format_utc_iso(s.expires_at),
+                "extra_time_minutes": s.extra_time_minutes or 0,
+            }
+            for s in sessions
+        ],
+    }
 
 
 # ── POST /exam/{exam_id}/extend-deadline (accommodations / interruptions) ────

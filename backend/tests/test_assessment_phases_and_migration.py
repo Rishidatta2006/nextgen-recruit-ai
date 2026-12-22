@@ -482,3 +482,105 @@ def test_coding_required_start_refuses_mcq_only_downgrade_and_inflight_deadline(
     db.refresh(es)
     assert es.status == ExamStatus.submitted
     assert es.assessment_phase == "completed"
+
+
+def test_step10b_assessment_availability_and_persistent_mcq_summary(phase_env, monkeypatch):
+    """
+    Step 10B focused backend tests:
+      - GET /applicant/assessment-availability reflects exact server flags (default False)
+        and enforces applicant-only authorization (403 for non-applicants).
+      - GET /exam/session/{application_id} restores mcq_result on coding/completed phases,
+        preserves legitimate zero scores, and omits ambiguous/duplicate/invalid rows.
+    """
+    from app.routes import applicant as applicant_routes
+
+    c, db, hdr, u, a = (
+        phase_env["client"],
+        phase_env["db"],
+        phase_env["hdr"],
+        phase_env["users"],
+        phase_env["application"],
+    )
+    c.app.include_router(applicant_routes.router)
+
+    # 1. Default disabled flags (all False) + applicant-only guard
+    monkeypatch.setenv("ASSESSMENT_MCQ_ENABLED", "false")
+    monkeypatch.setenv("ASSESSMENT_CODING_ENABLED", "false")
+    monkeypatch.setenv("ASSESSMENT_AI_INTERVIEW_ENABLED", "false")
+
+    avail_off = c.get("/applicant/assessment-availability", headers=hdr(u["app"]))
+    assert avail_off.status_code == 200
+    assert avail_off.json() == {
+        "success": True,
+        "data": {
+            "mcq_enabled": False,
+            "coding_enabled": False,
+            "ai_interview_enabled": False,
+        },
+    }
+    assert c.get("/applicant/assessment-availability", headers=hdr(u["admin"])).status_code == 403
+
+    # Reflect individual enabled flags accurately
+    monkeypatch.setenv("ASSESSMENT_MCQ_ENABLED", "true")
+    monkeypatch.setenv("ASSESSMENT_AI_INTERVIEW_ENABLED", "true")
+    avail_on = c.get("/applicant/assessment-availability", headers=hdr(u["app"])).json()["data"]
+    assert avail_on == {
+        "mcq_enabled": True,
+        "coding_enabled": False,
+        "ai_interview_enabled": True,
+    }
+
+    # 2. Legitimate zero-score MCQ summary restored in coding phase
+    es = ExamSession(
+        application_id=a.application_id,
+        status=ExamStatus.in_progress,
+        assessment_phase="coding",
+        assigned_coding_question_id=1,
+        expires_at=datetime.utcnow() + timedelta(minutes=30),
+    )
+    db.add(es)
+    db.commit()
+    db.add(ExamResult(
+        exam_id=es.exam_id,
+        score=0,
+        total_questions=8,
+        percentage=0.0,
+        status="fail",
+        shortlisted=False,
+    ))
+    db.commit()
+
+    sess_resp = c.get(f"/exam/session/{a.application_id}", headers=hdr(u["app"]))
+    assert sess_resp.status_code == 200
+    body = sess_resp.json()
+    assert body["assessment_phase"] == "coding"
+    assert body["questions"] == []
+    assert body["mcq_result"] == {
+        "score": 0,
+        "total_questions": 8,
+        "percentage": 0.0,
+        "status": "fail",
+    }
+
+    # Completed phase also restores mcq_result without exposing answers
+    es.status = ExamStatus.submitted
+    es.assessment_phase = "completed"
+    db.commit()
+    done_resp = c.get(f"/exam/session/{a.application_id}", headers=hdr(u["app"]))
+    assert done_resp.status_code == 200
+    assert done_resp.json()["mcq_result"]["score"] == 0
+    assert done_resp.json()["questions"] == []
+
+    # Ambiguous duplicate ExamResult rows -> omit mcq_result (None) rather than guessing
+    db.add(ExamResult(
+        exam_id=es.exam_id,
+        score=5,
+        total_questions=8,
+        percentage=62.5,
+        status="pass",
+        shortlisted=False,
+    ))
+    db.commit()
+    ambig_resp = c.get(f"/exam/session/{a.application_id}", headers=hdr(u["app"]))
+    assert ambig_resp.status_code == 200
+    assert ambig_resp.json()["mcq_result"] is None

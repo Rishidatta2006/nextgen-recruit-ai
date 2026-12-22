@@ -86,6 +86,23 @@ export async function uploadApplicantResume(file: File): Promise<string> {
   return parsed.message;
 }
 
+export async function downloadOwnResume(): Promise<void> {
+  const response = await api.get('/applicant/resume', { responseType: 'blob' });
+  const blobUrl = window.URL.createObjectURL(
+    new Blob([response.data], { type: 'application/pdf' })
+  );
+  try {
+    const link = document.createElement('a');
+    link.href = blobUrl;
+    link.download = 'my_resume.pdf';
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+  } finally {
+    window.URL.revokeObjectURL(blobUrl);
+  }
+}
+
 export async function fetchApprovedJobs(signal?: AbortSignal): Promise<ApprovedJobRecord[]> {
   const response = await api.get('/jobs/approved', { signal });
   const parsed = parseApprovedJobsResponse(response.data);

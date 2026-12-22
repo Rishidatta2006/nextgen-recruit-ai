@@ -99,8 +99,8 @@ def recruiter_dashboard(
     }
     job_status_counts = dict(empty_job_status_counts)
     for job in jobs:
-        label = job_status_map.get(job.status, "Pending Approval")
-        job_status_counts[label] += 1
+        label = job_status_map.get(job.status, "Unknown")
+        job_status_counts[label] = job_status_counts.get(label, 0) + 1
 
     if not job_ids:
         return {

@@ -7,7 +7,12 @@ import {
 } from '../../context/applicantDataContextValue';
 import { useAuth } from '../../context/authContextValue';
 import { fetchApplicantApplications } from '../../services/applicantService';
+import { fetchAssessmentAvailability } from '../../services/assessmentService';
 import { normalizeApiError } from '../../services/apiErrors';
+import {
+  UNAVAILABLE_ASSESSMENT_AVAILABILITY,
+  type AssessmentAvailability,
+} from '../../types/assessment';
 import {
   CANONICAL_APPLICATION_STATUSES,
   formatNaiveDateTime,
@@ -35,6 +40,9 @@ export function LiveApplicantApplications() {
   const initialSelected = searchParams.get('selected');
 
   const [applications, setApplications] = useState<ApplicantApplicationRecord[] | null>(null);
+  const [availability, setAvailability] = useState<AssessmentAvailability>(
+    UNAVAILABLE_ASSESSMENT_AVAILABILITY
+  );
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [search, setSearch] = useState('');
@@ -52,12 +60,17 @@ export function LiveApplicantApplications() {
     setLoading(true);
     setError(null);
     try {
-      const rows = await fetchApplicantApplications(signal);
+      const [rows, flags] = await Promise.all([
+        fetchApplicantApplications(signal),
+        fetchAssessmentAvailability(signal),
+      ]);
       if (signal?.aborted || requestIdRef.current !== reqId) return;
       setApplications(rows);
+      setAvailability(flags);
     } catch (err) {
       if (signal?.aborted || requestIdRef.current !== reqId) return;
       setApplications(null);
+      setAvailability(UNAVAILABLE_ASSESSMENT_AVAILABILITY);
       setError(normalizeApiError(err).message);
     } finally {
       if (!signal?.aborted && requestIdRef.current === reqId) {
@@ -70,6 +83,7 @@ export function LiveApplicantApplications() {
     const controller = new AbortController();
     const timerId = window.setTimeout(() => {
       setApplications(null);
+      setAvailability(UNAVAILABLE_ASSESSMENT_AVAILABILITY);
       void load(controller.signal);
     }, 0);
     return () => {
@@ -304,11 +318,19 @@ export function LiveApplicantApplications() {
                           View feedback
                         </Link>
                       )}
-                      {app.status === 'ATS Passed' && (
-                        <span className="px-3 py-1.5 rounded-lg border border-border bg-surface-subtle/60 text-xs text-text-muted whitespace-nowrap">
-                          Assessment currently disabled
-                        </span>
-                      )}
+                      {app.status === 'ATS Passed' &&
+                        (availability.mcq_enabled ? (
+                          <Link
+                            to={`/applicant/exam/${app.application_id}`}
+                            className="px-3.5 py-1.5 rounded-lg border border-border bg-surface text-xs font-medium text-text-main hover:bg-surface-hover transition-colors whitespace-nowrap"
+                          >
+                            Open assessment
+                          </Link>
+                        ) : (
+                          <span className="px-3 py-1.5 rounded-lg border border-border bg-surface-subtle/60 text-xs text-text-muted whitespace-nowrap">
+                            Assessment currently disabled
+                          </span>
+                        ))}
                       {app.interview_scheduled && (
                         <Link
                           to="/applicant/interviews"
@@ -317,11 +339,21 @@ export function LiveApplicantApplications() {
                           Open interviews
                         </Link>
                       )}
-                      {app.shortlisted && (
-                        <span className="px-3 py-1.5 rounded-lg border border-border bg-surface-subtle/60 text-xs text-text-muted whitespace-nowrap">
-                          Text AI interview currently disabled
-                        </span>
-                      )}
+                      {app.shortlisted &&
+                        app.status !== 'Selected' &&
+                        app.status !== 'Rejected' &&
+                        (availability.ai_interview_enabled ? (
+                          <Link
+                            to={`/applicant/ai-interview/${app.application_id}`}
+                            className="px-3.5 py-1.5 rounded-lg border border-border bg-surface text-xs font-medium text-text-main hover:bg-surface-hover transition-colors whitespace-nowrap"
+                          >
+                            Open text interview
+                          </Link>
+                        ) : (
+                          <span className="px-3 py-1.5 rounded-lg border border-border bg-surface-subtle/60 text-xs text-text-muted whitespace-nowrap">
+                            Text AI interview currently disabled
+                          </span>
+                        ))}
                     </div>
                   </div>
                 )}

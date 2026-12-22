@@ -174,6 +174,20 @@ export function LiveIntegratedAssessment() {
         setHasCodingPhase(session.has_coding_phase);
         setExpiresAt(session.expires_at);
         setNowMs(Date.now());
+        if (session.mcq_result) {
+          setMcqResult({
+            exam_id: session.exam_id,
+            score: session.mcq_result.score,
+            total_questions: session.mcq_result.total_questions,
+            percentage: session.mcq_result.percentage,
+            status: session.mcq_result.status,
+            shortlisted: false,
+            assessment_phase: session.assessment_phase,
+            message: null,
+          });
+        } else {
+          setMcqResult(null);
+        }
 
         if (session.status === 'expired') {
           setMode('expired');

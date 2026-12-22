@@ -13,6 +13,7 @@ import {
   parseAiInterviewStartResponse,
   parseAiInterviewStatusResponse,
   parseAiInterviewSubmitResponse,
+  parseAssessmentAvailabilityResponse,
   parseCodingQuestionResponse,
   parseExamCodeSubmitResponse,
   parseExamResultResponse,
@@ -423,5 +424,56 @@ describe('error classification, deadlines, and duplicate submission protection',
     );
     assert.equal(calls, 2);
     assert.equal(lock.isLocked(), false);
+  });
+
+  it('validates assessment availability flags and persistent mcq_result summary', () => {
+    assert.deepEqual(
+      parseAssessmentAvailabilityResponse({
+        success: true,
+        data: { mcq_enabled: true, coding_enabled: false, ai_interview_enabled: true },
+      }),
+      { mcq_enabled: true, coding_enabled: false, ai_interview_enabled: true }
+    );
+    assert.equal(parseAssessmentAvailabilityResponse({ success: false, data: {} }), null);
+    assert.equal(
+      parseAssessmentAvailabilityResponse({
+        success: true,
+        data: { mcq_enabled: 'true', coding_enabled: false, ai_interview_enabled: false },
+      }),
+      null
+    );
+
+    // Restores legitimate 0-score mcq_result in coding phase
+    const restored = parseExamSessionResponse({
+      exam_id: 12,
+      application_id: 7,
+      status: 'in_progress',
+      assessment_phase: 'coding',
+      has_coding_phase: true,
+      expires_at: '2026-12-22T12:00:00Z',
+      total_questions: 0,
+      questions: [],
+      mcq_result: { score: 0, total_questions: 8, percentage: 0, status: 'fail' },
+    });
+    assert.deepEqual(restored?.mcq_result, {
+      score: 0,
+      total_questions: 8,
+      percentage: 0,
+      status: 'fail',
+    });
+
+    // Rejects/omits malformed mcq_result without crashing session load
+    const omitted = parseExamSessionResponse({
+      exam_id: 12,
+      application_id: 7,
+      status: 'submitted',
+      assessment_phase: 'completed',
+      has_coding_phase: true,
+      expires_at: '2026-12-22T12:00:00Z',
+      total_questions: 0,
+      questions: [],
+      mcq_result: { score: 9, total_questions: 8, percentage: 112.5, status: 'pass' },
+    });
+    assert.equal(omitted?.mcq_result, null);
   });
 });

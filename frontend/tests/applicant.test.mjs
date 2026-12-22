@@ -56,6 +56,27 @@ describe('types/applicant runtime validation', () => {
     });
     assert.equal(prof?.profile?.applicant_id, 7);
     assert.equal(parseApplicantProfileResponse({ success: true, data: { applicant_id: 0 } }), null);
+
+    // Legacy nullable education/experience load safely without fabricating values
+    const legacy = parseApplicantProfileResponse({
+      success: true,
+      data: {
+        applicant_id: 8,
+        education: null,
+        skills: 'Python',
+        certifications: null,
+        experience: null,
+        resume_path: null,
+      },
+    });
+    assert.equal(legacy?.profile?.education, null);
+    assert.equal(legacy?.profile?.experience, null);
+    const completion = calculateRealProfileCompletion(
+      { name: 'Legacy', email: 'leg@example.test' },
+      legacy?.profile ?? null
+    );
+    assert.equal(completion.missingFields.includes('Education'), true);
+    assert.equal(completion.missingFields.includes('Experience'), true);
   });
 
   it('validates jobs, applications, interviews, and rejection feedback', () => {

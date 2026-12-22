@@ -75,6 +75,15 @@ class ExamResultResponse(BaseModel):
     message: Optional[str] = None
 
 
+class ExamMcqSummary(BaseModel):
+    """Recorded MCQ summary restored on session reload without exposing answers."""
+
+    score: int
+    total_questions: int
+    percentage: float
+    status: str  # "pass" or "fail"
+
+
 class ExamSessionResponse(BaseModel):
     """Returned when an applicant resumes an existing in-progress exam."""
 
@@ -86,6 +95,7 @@ class ExamSessionResponse(BaseModel):
     expires_at: Optional[str] = None
     total_questions: int
     questions: List[QuestionForExam]
+    mcq_result: Optional[ExamMcqSummary] = None
 
 
 class ExtendDeadlineRequest(BaseModel):

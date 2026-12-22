@@ -21,8 +21,8 @@ export function calculateRealProfileCompletion(
   const checks: Array<{ label: string; complete: boolean }> = [
     { label: 'Account name', complete: Boolean(authUser?.name.trim()) },
     { label: 'Account email', complete: Boolean(authUser?.email.trim()) },
-    { label: 'Education', complete: Boolean(profile?.education.trim()) },
-    { label: 'Experience', complete: Boolean(profile?.experience.trim()) },
+    { label: 'Education', complete: Boolean(profile?.education?.trim()) },
+    { label: 'Experience', complete: Boolean(profile?.experience?.trim()) },
     { label: 'Skills', complete: parseSkillsCsv(profile?.skills).length > 0 },
     { label: 'Resume (PDF)', complete: Boolean(profile?.resume_path?.trim()) },
   ];

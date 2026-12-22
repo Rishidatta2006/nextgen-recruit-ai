@@ -27,6 +27,11 @@ from app.utils.interview_time import get_authoritative_db_timezone
 from app.utils.security import get_current_user
 from app.services.ats_service import run_ats_for_application
 from app.config import ats_config
+from app.config.assessment_config import (
+    is_ai_interview_enabled,
+    is_coding_assessment_enabled,
+    is_mcq_exam_enabled,
+)
 from app.routes.job import is_job_deadline_expired
 
 logger = logging.getLogger(__name__)
@@ -73,6 +78,23 @@ def _sanitize_rejection_explanation(explanation: dict) -> dict:
         "resume_suggestions": [],
         "reapply_advice": "",
         "candidate_friendly_message": "",
+    }
+
+
+@router.get("/assessment-availability")
+def get_assessment_availability(
+    current_user: User = Depends(get_current_user),
+):
+    """Return server-authoritative boolean feature flags for applicant assessments."""
+    if current_user.role != "applicant":
+        raise HTTPException(status_code=403, detail="Only applicants allowed")
+    return {
+        "success": True,
+        "data": {
+            "mcq_enabled": is_mcq_exam_enabled(),
+            "coding_enabled": is_coding_assessment_enabled(),
+            "ai_interview_enabled": is_ai_interview_enabled(),
+        },
     }
 
 
@@ -383,6 +405,29 @@ async def upload_resume(
     }
 
 
+@router.get("/resume")
+def download_own_resume(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Authenticated attachment download of the logged-in applicant's own PDF resume."""
+    if current_user.role != "applicant":
+        raise HTTPException(status_code=403, detail="Only applicants can download their own resume.")
+
+    applicant_profile = db.query(ApplicantProfile).filter(
+        ApplicantProfile.user_id == current_user.user_id
+    ).first()
+    if not applicant_profile or not applicant_profile.resume_path:
+        raise HTTPException(status_code=404, detail="No resume is on file.")
+
+    from app.utils.file_validation import build_safe_resume_download_response
+    return build_safe_resume_download_response(
+        resume_path=applicant_profile.resume_path,
+        storage_dir=ats_config.RESUME_STORAGE_DIR,
+        download_filename="my_resume.pdf",
+    )
+
+
 
 @router.post("/apply/{job_id}")
 def apply_for_job(
@@ -417,7 +462,15 @@ def apply_for_job(
         db.rollback()
         raise HTTPException(status_code=400, detail="Create your profile first before applying")
 
-    job = db.query(Job).filter(Job.job_id == job_id).first()
+    # Lock the Job row so concurrent recruiter job closure strictly serializes
+    # with new applications (ApplicantProfile -> Job lock order).
+    job = (
+        db.query(Job)
+        .filter(Job.job_id == job_id)
+        .with_for_update()
+        .populate_existing()
+        .first()
+    )
 
     if not job:
         db.rollback()

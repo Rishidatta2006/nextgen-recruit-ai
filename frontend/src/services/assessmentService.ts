@@ -8,6 +8,7 @@ import {
   parseAiInterviewStartResponse,
   parseAiInterviewStatusResponse,
   parseAiInterviewSubmitResponse,
+  parseAssessmentAvailabilityResponse,
   parseCodingQuestionResponse,
   parseExamCodeSubmitResponse,
   parseExamResultResponse,
@@ -15,6 +16,7 @@ import {
   parseExamStartResponse,
   parseMyAiInterviewsResponse,
   parseRunCodeResponse,
+  UNAVAILABLE_ASSESSMENT_AVAILABILITY,
   type AiInterviewFinishData,
   type AiInterviewFullSummaryData,
   type AiInterviewSessionListItem,
@@ -22,6 +24,7 @@ import {
   type AiInterviewStatusData,
   type AiInterviewSubmitData,
   type AssessmentApiError,
+  type AssessmentAvailability,
   type CodingQuestionData,
   type ExamCodeSubmitData,
   type ExamResultData,
@@ -47,6 +50,19 @@ export function extractAssessmentError(error: unknown): AssessmentApiError {
       ? error.message
       : 'An unexpected error occurred. Please try again.';
   return classifyAssessmentHttpError(null, null, { fallbackMessage: message });
+}
+
+// ── Server-driven Assessment Availability (fails closed to all false) ────────
+
+export async function fetchAssessmentAvailability(
+  signal?: AbortSignal
+): Promise<AssessmentAvailability> {
+  try {
+    const response = await api.get('/applicant/assessment-availability', { signal });
+    return parseAssessmentAvailabilityResponse(response.data) ?? UNAVAILABLE_ASSESSMENT_AVAILABILITY;
+  } catch {
+    return UNAVAILABLE_ASSESSMENT_AVAILABILITY;
+  }
 }
 
 // ── Exam & Coding APIs (zero automatic retries on mutations) ──────────────────

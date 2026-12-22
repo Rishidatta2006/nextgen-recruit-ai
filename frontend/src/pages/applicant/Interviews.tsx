@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Link } from 'react-router-dom';
 import {
   Calendar,
   Clock,
@@ -21,7 +22,12 @@ import {
   fetchApplicantApplications,
   fetchApplicantInterviewsWithMeta,
 } from '../../services/applicantService';
+import { fetchAssessmentAvailability } from '../../services/assessmentService';
 import { normalizeApiError } from '../../services/apiErrors';
+import {
+  UNAVAILABLE_ASSESSMENT_AVAILABILITY,
+  type AssessmentAvailability,
+} from '../../types/assessment';
 import {
   classifyInterviewRecord,
   formatNaiveDateTime,
@@ -49,6 +55,9 @@ export function LiveApplicantInterviews() {
   const [interviews, setInterviews] = useState<ApplicantInterviewRecord[] | null>(null);
   const [interviewTimezone, setInterviewTimezone] = useState<string | null>(null);
   const [applications, setApplications] = useState<ApplicantApplicationRecord[] | null>(null);
+  const [availability, setAvailability] = useState<AssessmentAvailability>(
+    UNAVAILABLE_ASSESSMENT_AVAILABILITY
+  );
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -57,18 +66,21 @@ export function LiveApplicantInterviews() {
     setLoading(true);
     setError(null);
     try {
-      const [ivRes, appList] = await Promise.all([
+      const [ivRes, appList, flags] = await Promise.all([
         fetchApplicantInterviewsWithMeta(signal),
         fetchApplicantApplications(signal),
+        fetchAssessmentAvailability(signal),
       ]);
       if (signal?.aborted || requestIdRef.current !== reqId) return;
       setInterviews(ivRes.interviews);
       setInterviewTimezone(ivRes.interviewTimezone);
       setApplications(appList);
+      setAvailability(flags);
     } catch (err) {
       if (signal?.aborted || requestIdRef.current !== reqId) return;
       setInterviews(null);
       setApplications(null);
+      setAvailability(UNAVAILABLE_ASSESSMENT_AVAILABILITY);
       setError(normalizeApiError(err).message);
     } finally {
       if (!signal?.aborted && requestIdRef.current === reqId) {
@@ -82,6 +94,7 @@ export function LiveApplicantInterviews() {
     const timerId = window.setTimeout(() => {
       setInterviews(null);
       setApplications(null);
+      setAvailability(UNAVAILABLE_ASSESSMENT_AVAILABILITY);
       void load(controller.signal);
     }, 0);
     return () => {
@@ -256,10 +269,30 @@ export function LiveApplicantInterviews() {
             )}
           </section>
 
-          <p className="text-xs text-text-muted leading-relaxed">
-            Text-based AI interviews are currently disabled pending final activation review. No
-            camera, microphone, or monitoring is used on this page.
-          </p>
+          {availability.ai_interview_enabled ? (
+            <div className="space-y-2">
+              <p className="text-xs text-text-muted leading-relaxed">
+                Text-based AI interviews are enabled for eligible shortlisted applications. No
+                camera, microphone, or monitoring is used on this page.
+              </p>
+              {(applications ?? [])
+                .filter((a) => a.shortlisted && a.status !== 'Selected' && a.status !== 'Rejected')
+                .map((app) => (
+                  <Link
+                    key={app.application_id}
+                    to={`/applicant/ai-interview/${app.application_id}`}
+                    className="inline-flex items-center mr-2 px-3.5 py-1.5 rounded-lg border border-border bg-surface text-xs font-medium text-text-main hover:bg-surface-hover transition-colors whitespace-nowrap"
+                  >
+                    Open text interview — {app.job_title}
+                  </Link>
+                ))}
+            </div>
+          ) : (
+            <p className="text-xs text-text-muted leading-relaxed">
+              Text-based AI interviews are currently disabled pending final activation review. No
+              camera, microphone, or monitoring is used on this page.
+            </p>
+          )}
         </>
       )}
     </div>

@@ -26,10 +26,10 @@ export interface ApplicantDashboardData {
 
 export interface ApplicantProfileRecord {
   applicant_id: number;
-  education: string;
+  education: string | null;
   skills: string;
   certifications: string | null;
-  experience: string;
+  experience: string | null;
   resume_path: string | null;
 }
 
@@ -192,14 +192,16 @@ export function parseApplicantProfileResponse(
   }
   if (!isRecord(raw.data)) return null;
   const d = raw.data;
+  const education = d.education ?? null;
   const certifications = d.certifications ?? null;
+  const experience = d.experience ?? null;
   const resumePath = d.resume_path ?? null;
   if (
     !isPositiveInt(d.applicant_id) ||
-    typeof d.education !== 'string' ||
+    !isNullableString(education) ||
     typeof d.skills !== 'string' ||
     !isNullableString(certifications) ||
-    typeof d.experience !== 'string' ||
+    !isNullableString(experience) ||
     !isNullableString(resumePath)
   ) {
     return null;
@@ -207,10 +209,10 @@ export function parseApplicantProfileResponse(
   return {
     profile: {
       applicant_id: d.applicant_id,
-      education: d.education,
+      education,
       skills: d.skills,
       certifications,
-      experience: d.experience,
+      experience,
       resume_path: resumePath,
     },
   };

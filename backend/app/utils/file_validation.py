@@ -118,3 +118,65 @@ async def validate_upload_file(
         len(content),
     )
     return content
+
+
+def build_safe_resume_download_response(
+    resume_path: Optional[str],
+    storage_dir: str,
+    download_filename: str,
+):
+    """
+    Validate storage-root containment, PDF extension, existence, and PDF magic
+    bytes before returning an authenticated attachment Response with no-store
+    caching. Never exposes filesystem paths in errors or headers.
+    """
+    import os
+    import re
+    from fastapi.responses import FileResponse
+
+    if not resume_path or not isinstance(resume_path, str):
+        raise HTTPException(status_code=404, detail="No resume is on file.")
+
+    root_real = os.path.realpath(storage_dir)
+    # Reject relative traversal outside storage_dir and symlink escapes
+    raw_target = resume_path if os.path.isabs(resume_path) else os.path.join(root_real, os.path.basename(resume_path))
+    target_real = os.path.realpath(raw_target)
+
+    try:
+        contained = os.path.commonpath([root_real, target_real]) == root_real
+    except ValueError:
+        contained = False
+
+    if not contained or target_real == root_real:
+        logger.warning("[FILE-DOWNLOAD] Blocked resume path outside storage root.")
+        raise HTTPException(status_code=404, detail="Resume file is unavailable.")
+
+    if not target_real.lower().endswith(".pdf"):
+        raise HTTPException(status_code=400, detail="Stored resume is not a valid PDF file.")
+
+    if not os.path.isfile(target_real):
+        raise HTTPException(status_code=404, detail="Resume file was not found.")
+
+    try:
+        with open(target_real, "rb") as fh:
+            header = fh.read(8)
+    except OSError:
+        raise HTTPException(status_code=404, detail="Resume file is unavailable.")
+
+    if not header.startswith(b"%PDF"):
+        raise HTTPException(status_code=400, detail="Stored resume is not a valid PDF file.")
+
+    safe_name = re.sub(r"[^A-Za-z0-9._-]", "_", os.path.basename(download_filename)) or "resume.pdf"
+    if not safe_name.lower().endswith(".pdf"):
+        safe_name = f"{safe_name}.pdf"
+
+    return FileResponse(
+        path=target_real,
+        media_type="application/pdf",
+        filename=safe_name,
+        headers={
+            "Content-Disposition": f'attachment; filename="{safe_name}"',
+            "Cache-Control": "no-store",
+            "X-Content-Type-Options": "nosniff",
+        },
+    )

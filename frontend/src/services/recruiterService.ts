@@ -6,6 +6,9 @@ import {
   parseInterviewRescheduleResponse,
   parseInterviewResultResponse,
   parseInterviewScheduleResponse,
+  parseRecruiterAiDecisionResponse,
+  parseRecruiterAiDetailResponse,
+  parseRecruiterAiSessionsResponse,
   parseRecruiterApplicantsResponse,
   parseRecruiterDashboardResponse,
   parseRecruiterDecisionResponse,
@@ -15,6 +18,9 @@ import {
   parseRecruiterProfileResponse,
   type JobCreatePayload,
   type JobCreateResult,
+  type RecruiterAiDecisionResult,
+  type RecruiterAiInterviewDetail,
+  type RecruiterAiInterviewSessionItem,
   type RecruiterApplicantFilter,
   type RecruiterApplicantsData,
   type RecruiterDashboardData,
@@ -425,4 +431,83 @@ export async function submitInterviewResult(
     throw new Error('Unexpected interview result response from server.');
   }
   return parsed;
+}
+
+/**
+ * Authorized recruiter list of completed/terminated text AI interview sessions for a job.
+ */
+export async function fetchRecruiterAiSessions(
+  jobId: number,
+  signal?: AbortSignal
+): Promise<RecruiterAiInterviewSessionItem[]> {
+  const response = await api.get('/ai-interview/recruiter/sessions', {
+    params: { job_id: jobId },
+    signal,
+  });
+  const parsed = parseRecruiterAiSessionsResponse(response.data);
+  if (!parsed) {
+    throw new Error('Unexpected AI interview sessions response from server.');
+  }
+  return parsed;
+}
+
+/**
+ * Authorized sanitized text AI interview transcript & evaluation-availability detail.
+ */
+export async function fetchRecruiterAiDetail(
+  sessionId: number,
+  signal?: AbortSignal
+): Promise<RecruiterAiInterviewDetail> {
+  const response = await api.get(`/ai-interview/recruiter/session/${sessionId}/decision-detail`, {
+    signal,
+  });
+  const parsed = parseRecruiterAiDetailResponse(response.data);
+  if (!parsed) {
+    throw new Error('Unexpected AI interview detail response from server.');
+  }
+  return parsed;
+}
+
+/**
+ * Authoritative terminal human decision on a completed text AI interview session.
+ * Protected server-side by canonical locks, first-writer-wins, and AuditLog. Never retried.
+ */
+export async function submitRecruiterAiDecision(
+  sessionId: number,
+  decision: 'selected' | 'rejected'
+): Promise<RecruiterAiDecisionResult> {
+  const formData = new FormData();
+  formData.append('decision', decision);
+  const response = await api.post(
+    `/ai-interview/recruiter/session/${sessionId}/decision`,
+    formData
+  );
+  const parsed = parseRecruiterAiDecisionResponse(response.data, decision);
+  if (!parsed) {
+    throw new Error('Unexpected AI interview decision response from server.');
+  }
+  return parsed;
+}
+
+export async function closeRecruiterJob(jobId: number): Promise<void> {
+  await api.put(`/recruiter/jobs/${jobId}/close`);
+}
+
+export async function downloadCandidateResume(applicationId: number): Promise<void> {
+  const response = await api.get(`/recruiter/applications/${applicationId}/resume`, {
+    responseType: 'blob',
+  });
+  const blobUrl = window.URL.createObjectURL(
+    new Blob([response.data], { type: 'application/pdf' })
+  );
+  try {
+    const link = document.createElement('a');
+    link.href = blobUrl;
+    link.download = `application_${applicationId}_resume.pdf`;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+  } finally {
+    window.URL.revokeObjectURL(blobUrl);
+  }
 }

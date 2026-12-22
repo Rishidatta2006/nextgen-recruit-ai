@@ -1528,12 +1528,21 @@ def get_decision_detail(
         .order_by(AIInterviewAnswer.question_number)
         .all()
     )
+    evaluated_answers = sum(1 for a in answers if a.score is not None)
+    total_answers = len(answers)
+    if total_answers == 0 or evaluated_answers == 0:
+        evaluation_coverage = "unavailable"
+    elif evaluated_answers < total_answers:
+        evaluation_coverage = "partial"
+    else:
+        evaluation_coverage = "complete"
+
     answer_details = [
         {
             "question_number": a.question_number, "question": a.question_text,
             "question_type": a.question_type, "question_difficulty": a.question_difficulty,
-            "time_allowed_s": a.time_allowed_s, "time_used_s": a.time_used_s,
-            "time_expired": a.time_expired, "transcript": a.transcript,
+            "transcript": a.transcript,
+            "evaluation_available": a.score is not None,
             "scores": {
                 "overall": None, "confidence": None,
                 "skill_match": None, "clarity": None,
@@ -1549,6 +1558,9 @@ def get_decision_detail(
         "success": True, "session_id": session_id,
         "candidate_name": session.candidate_name, "job_title": session.job_title,
         "status": session.status, "total_questions": session.total_questions or 0,
+        "total_answers": total_answers,
+        "evaluated_answers": evaluated_answers,
+        "evaluation_coverage": evaluation_coverage,
         "total_warnings": None,
         "performance_score": None,
         "trust_score": None,

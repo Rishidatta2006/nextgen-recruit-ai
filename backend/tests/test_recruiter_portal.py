@@ -1065,3 +1065,34 @@ def test_step7c11_integrity_freshness_time_and_post_commit(recruiter_env):
     db.commit()
     assert c.post(f"/interview/result/{app_notif.application_id}", json={"decision": "selected"}, headers=hdr(u["rec"])).status_code == 409
     assert c.post("/recruiter/interview/result", json={"application_id": app_notif.application_id, "decision": "rejected"}, headers=hdr(u["rec"])).status_code == 409
+
+
+def test_step10b_unknown_legacy_job_status_reports_unknown(recruiter_env):
+    """Unknown legacy job status integers must serialize as 'Unknown', never 'Pending Approval'."""
+    from app.models.job import Job
+
+    c, db, hdr, u, p = (
+        recruiter_env["client"],
+        recruiter_env["db"],
+        recruiter_env["hdr"],
+        recruiter_env["users"],
+        recruiter_env["profiles"],
+    )
+    legacy_job = Job(
+        recruiter_id=p["rec"].recruiter_id,
+        title="Legacy Status Role",
+        description="Old job row",
+        required_skills="Python",
+        status=9,
+    )
+    db.add(legacy_job)
+    db.commit()
+
+    jobs = c.get("/recruiter/jobs", headers=hdr(u["rec"])).json()["data"]
+    matched = [j for j in jobs if j["job_id"] == legacy_job.job_id]
+    assert len(matched) == 1
+    assert matched[0]["status"] == "Unknown"
+
+    dash = c.get("/recruiter/dashboard", headers=hdr(u["rec"])).json()
+    assert dash["job_status_counts"].get("Unknown") == 1
+    assert sum(dash["job_status_counts"].values()) == dash["total_jobs_posted"]

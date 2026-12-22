@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../../context/authContextValue';
 import { AdminDistributionBars } from '../../components/admin/AdminDistributionBars';
+import { AdminDeadlinePanel } from '../../components/admin/AdminDeadlinePanel';
 import {
   ADMIN_ANALYTICS_METRIC_NOTES,
   formatAdminCount,
@@ -431,6 +432,8 @@ export function LiveAdminDashboard() {
                   {ADMIN_ANALYTICS_METRIC_NOTES.selectedApplications}
                 </p>
               </section>
+
+              <AdminDeadlinePanel />
             </aside>
           </div>
         </>

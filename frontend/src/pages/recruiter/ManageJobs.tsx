@@ -20,6 +20,7 @@ import {
   type RecruiterJobSummaryRecord,
 } from '../../types/recruiter';
 import {
+  closeRecruiterJob,
   fetchRecruiterJobs,
   formatRecruiterApiError,
   isRequestAborted,
@@ -53,6 +54,10 @@ export function LiveRecruiterManageJobs() {
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<string>('All');
   const [jobTypeFilter, setJobTypeFilter] = useState<string>('All');
+  const [confirmCloseJob, setConfirmCloseJob] = useState<RecruiterJobSummaryRecord | null>(null);
+  const [closingJobId, setClosingJobId] = useState<number | null>(null);
+  const [closeFeedback, setCloseFeedback] = useState<{ ok: boolean; message: string } | null>(null);
+  const closingRef = useRef(false);
 
   const abortRef = useRef<AbortController | null>(null);
   const reqIdRef = useRef(0);
@@ -132,6 +137,31 @@ export function LiveRecruiterManageJobs() {
     setSearch('');
     setStatusFilter('All');
     setJobTypeFilter('All');
+  };
+
+  const handleConfirmCloseJob = async () => {
+    if (!confirmCloseJob || closingRef.current) return;
+    closingRef.current = true;
+    setClosingJobId(confirmCloseJob.job_id);
+    setCloseFeedback(null);
+    try {
+      await closeRecruiterJob(confirmCloseJob.job_id);
+      setCloseFeedback({
+        ok: true,
+        message: `Closed "${confirmCloseJob.title}". Existing applications are preserved.`,
+      });
+      setConfirmCloseJob(null);
+      await reloadJobs();
+    } catch (err) {
+      setCloseFeedback({
+        ok: false,
+        message: formatRecruiterApiError(err, 'decision_mutation').message,
+      });
+      setConfirmCloseJob(null);
+    } finally {
+      closingRef.current = false;
+      setClosingJobId(null);
+    }
   };
 
   return (
@@ -283,6 +313,51 @@ export function LiveRecruiterManageJobs() {
         </div>
       </div>
 
+      {closeFeedback && (
+        <div
+          role={closeFeedback.ok ? 'status' : 'alert'}
+          className={`rounded-lg border px-4 py-3 text-sm ${
+            closeFeedback.ok
+              ? 'border-success/30 bg-success/10 text-success'
+              : 'border-danger/30 bg-danger/10 text-danger'
+          }`}
+        >
+          {closeFeedback.message}
+        </div>
+      )}
+
+      {confirmCloseJob && (
+        <div
+          role="region"
+          aria-label="Confirm closing job posting"
+          className="rounded-xl border border-border bg-surface/95 p-4 space-y-3 text-sm"
+        >
+          <p className="text-text-main">
+            Close <strong>{confirmCloseJob.title}</strong> (#{confirmCloseJob.job_id})? New
+            applications will be blocked while existing applications and ongoing workflows remain
+            preserved.
+          </p>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              disabled={closingJobId !== null}
+              onClick={() => void handleConfirmCloseJob()}
+              className="px-3.5 py-1.5 rounded-lg border border-danger/55 bg-danger/12 text-danger text-xs font-semibold hover:bg-danger/20 disabled:opacity-50 cursor-pointer"
+            >
+              {closingJobId === confirmCloseJob.job_id ? 'Closing...' : 'Confirm close job'}
+            </button>
+            <button
+              type="button"
+              disabled={closingJobId !== null}
+              onClick={() => setConfirmCloseJob(null)}
+              className="px-3.5 py-1.5 rounded-lg border border-border bg-surface text-xs font-medium text-text-main hover:bg-surface-hover cursor-pointer"
+            >
+              Cancel
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Loading */}
       {loading && !jobs && !error && (
         <div className="bg-surface/95 border border-border rounded-xl p-8 text-sm text-text-muted">
@@ -379,12 +454,30 @@ export function LiveRecruiterManageJobs() {
                         {formatJobDateOnly(job.last_date)}
                       </td>
                       <td className="py-3.5 px-5 text-right whitespace-nowrap">
-                        <Link
-                          to={`/recruiter/applicants?job_id=${job.job_id}`}
-                          className="text-xs font-medium text-primary hover:underline whitespace-nowrap"
-                        >
-                          View Applicants
-                        </Link>
+                        <div className="inline-flex items-center gap-3">
+                          {job.status === 'Approved' && (
+                            <button
+                              type="button"
+                              disabled={closingJobId !== null}
+                              onClick={() => setConfirmCloseJob(job)}
+                              className="text-xs font-medium text-danger hover:underline disabled:opacity-50 whitespace-nowrap cursor-pointer"
+                            >
+                              Close job
+                            </button>
+                          )}
+                          {statusDisplay.isKnown ? (
+                            <Link
+                              to={`/recruiter/applicants?job_id=${job.job_id}`}
+                              className="text-xs font-medium text-primary hover:underline whitespace-nowrap"
+                            >
+                              View Applicants
+                            </Link>
+                          ) : (
+                            <span className="text-xs text-text-muted whitespace-nowrap">
+                              Unavailable
+                            </span>
+                          )}
+                        </div>
                       </td>
                     </tr>
                   );
@@ -437,12 +530,30 @@ export function LiveRecruiterManageJobs() {
                       <span>Deadline: {formatJobDateOnly(job.last_date)}</span>
                       {job.created_at && <span>Posted {formatCalendarDate(job.created_at)}</span>}
                     </div>
-                    <Link
-                      to={`/recruiter/applicants?job_id=${job.job_id}`}
-                      className="text-xs font-medium text-primary hover:underline whitespace-nowrap"
-                    >
-                      View Applicants
-                    </Link>
+                    <div className="flex items-center gap-3">
+                      {job.status === 'Approved' && (
+                        <button
+                          type="button"
+                          disabled={closingJobId !== null}
+                          onClick={() => setConfirmCloseJob(job)}
+                          className="text-xs font-medium text-danger hover:underline disabled:opacity-50 whitespace-nowrap cursor-pointer"
+                        >
+                          Close job
+                        </button>
+                      )}
+                      {statusDisplay.isKnown ? (
+                        <Link
+                          to={`/recruiter/applicants?job_id=${job.job_id}`}
+                          className="text-xs font-medium text-primary hover:underline whitespace-nowrap"
+                        >
+                          View Applicants
+                        </Link>
+                      ) : (
+                        <span className="text-xs text-text-muted whitespace-nowrap">
+                          Unavailable
+                        </span>
+                      )}
+                    </div>
                   </div>
                 </li>
               );
@@ -452,7 +563,8 @@ export function LiveRecruiterManageJobs() {
       )}
 
       <p className="text-xs text-text-muted leading-relaxed">
-        Editing, closing, reopening, and deleting job postings are not yet supported by the backend API.
+        Approved job postings can be closed here. Editing, reopening, and deleting job postings are
+        not yet supported. Job-level closures are not recorded in application-scoped audit logs.
       </p>
     </div>
   );

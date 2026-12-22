@@ -36,6 +36,7 @@ export interface RecruiterJobStatusCounts {
   Approved: number;
   Rejected: number;
   Closed: number;
+  Unknown?: number;
 }
 
 export interface RecruiterDashboardData {
@@ -133,7 +134,10 @@ export function getDashboardStageTotal(counts: RecruiterStageCounts): number {
 }
 
 export function getJobStatusTotal(counts: RecruiterJobStatusCounts): number {
-  return RECRUITER_JOB_STATUS_ORDER.reduce((sum, key) => sum + counts[key], 0);
+  return (
+    RECRUITER_JOB_STATUS_ORDER.reduce((sum, key) => sum + counts[key], 0) +
+    (counts.Unknown ?? 0)
+  );
 }
 
 function parseStageCounts(raw: unknown): RecruiterStageCounts | null {
@@ -166,12 +170,17 @@ function parseJobStatusCounts(raw: unknown): RecruiterJobStatusCounts | null {
   ) {
     return null;
   }
-  return {
+  const counts: RecruiterJobStatusCounts = {
     'Pending Approval': raw['Pending Approval'],
     Approved: raw.Approved,
     Rejected: raw.Rejected,
     Closed: raw.Closed,
   };
+  if (raw.Unknown !== undefined) {
+    if (!isNonNegativeInt(raw.Unknown)) return null;
+    counts.Unknown = raw.Unknown;
+  }
+  return counts;
 }
 
 export function parseRecruiterDashboardResponse(raw: unknown): RecruiterDashboardData | null {
@@ -696,7 +705,7 @@ export function getJobStatusDisplay(status: string | null | undefined): JobStatu
     case 'Closed':
       return { label: 'Closed', toneClass: 'text-text-muted', isKnown: true };
     default:
-      return { label: 'Status unavailable', toneClass: 'text-text-muted', isKnown: false };
+      return { label: 'Unknown', toneClass: 'text-text-muted', isKnown: false };
   }
 }
 
@@ -2141,4 +2150,145 @@ export function clearUncertainJobSubmitState(
   } catch {
     // Ignore storage removal errors.
   }
+}
+
+// ── Recruiter Text AI Interview Review (surveillance & auto-hiring excluded) ─
+
+export type RecruiterAiEvaluationCoverage = 'complete' | 'partial' | 'unavailable';
+
+export interface RecruiterAiInterviewSessionItem {
+  session_id: number;
+  application_id: number;
+  job_id: number | null;
+  status: string;
+  total_questions: number;
+  max_questions: number;
+  recruiter_decision: string | null;
+  created_at: string;
+}
+
+export interface RecruiterAiInterviewAnswerItem {
+  question_number: number;
+  question: string;
+  question_type: string | null;
+  transcript: string;
+  evaluation_available: boolean;
+}
+
+export interface RecruiterAiInterviewDetail {
+  session_id: number;
+  status: string;
+  total_answers: number;
+  evaluated_answers: number;
+  evaluation_coverage: RecruiterAiEvaluationCoverage;
+  recruiter_decision: string | null;
+  answers: RecruiterAiInterviewAnswerItem[];
+}
+
+export interface RecruiterAiDecisionResult {
+  session_id: number;
+  decision: 'selected' | 'rejected';
+  message: string;
+}
+
+export function parseRecruiterAiSessionsResponse(
+  raw: unknown
+): RecruiterAiInterviewSessionItem[] | null {
+  if (!isRecord(raw) || raw.success !== true || !Array.isArray(raw.sessions)) {
+    return null;
+  }
+  const sessions: RecruiterAiInterviewSessionItem[] = [];
+  for (const item of raw.sessions) {
+    if (!isRecord(item)) return null;
+    if (
+      !isPositiveInt(item.session_id) ||
+      !isPositiveInt(item.application_id) ||
+      typeof item.status !== 'string' ||
+      !isNonNegativeInt(item.total_questions) ||
+      !isNonNegativeInt(item.max_questions)
+    ) {
+      return null;
+    }
+    sessions.push({
+      session_id: item.session_id,
+      application_id: item.application_id,
+      job_id: isPositiveInt(item.job_id) ? item.job_id : null,
+      status: item.status,
+      total_questions: item.total_questions,
+      max_questions: item.max_questions,
+      recruiter_decision:
+        typeof item.recruiter_decision === 'string' && item.recruiter_decision.trim()
+          ? item.recruiter_decision.trim()
+          : null,
+      created_at: typeof item.created_at === 'string' ? item.created_at : '',
+    });
+  }
+  return sessions;
+}
+
+export function parseRecruiterAiDetailResponse(
+  raw: unknown
+): RecruiterAiInterviewDetail | null {
+  if (!isRecord(raw) || raw.success !== true || !Array.isArray(raw.answers)) {
+    return null;
+  }
+  if (!isPositiveInt(raw.session_id) || typeof raw.status !== 'string') {
+    return null;
+  }
+  const answers: RecruiterAiInterviewAnswerItem[] = [];
+  for (const item of raw.answers) {
+    if (!isRecord(item)) return null;
+    if (!isPositiveInt(item.question_number)) return null;
+    answers.push({
+      question_number: item.question_number,
+      question: typeof item.question === 'string' ? item.question : '',
+      question_type: typeof item.question_type === 'string' ? item.question_type : null,
+      transcript: typeof item.transcript === 'string' ? item.transcript : '',
+      evaluation_available: item.evaluation_available === true,
+    });
+  }
+  const totalAnswers = isNonNegativeInt(raw.total_answers) ? raw.total_answers : answers.length;
+  const evaluatedAnswers = isNonNegativeInt(raw.evaluated_answers)
+    ? raw.evaluated_answers
+    : answers.filter((a) => a.evaluation_available).length;
+  const covRaw = raw.evaluation_coverage;
+  const evaluation_coverage: RecruiterAiEvaluationCoverage =
+    covRaw === 'complete' || covRaw === 'partial' || covRaw === 'unavailable'
+      ? covRaw
+      : totalAnswers === 0 || evaluatedAnswers === 0
+      ? 'unavailable'
+      : evaluatedAnswers < totalAnswers
+      ? 'partial'
+      : 'complete';
+
+  return {
+    session_id: raw.session_id,
+    status: raw.status,
+    total_answers: totalAnswers,
+    evaluated_answers: evaluatedAnswers,
+    evaluation_coverage,
+    recruiter_decision:
+      typeof raw.recruiter_decision === 'string' && raw.recruiter_decision.trim()
+        ? raw.recruiter_decision.trim()
+        : null,
+    answers,
+  };
+}
+
+export function parseRecruiterAiDecisionResponse(
+  raw: unknown,
+  expectedDecision: 'selected' | 'rejected'
+): RecruiterAiDecisionResult | null {
+  if (!isRecord(raw) || raw.success !== true || !isPositiveInt(raw.session_id)) {
+    return null;
+  }
+  if (raw.decision !== expectedDecision) return null;
+  return {
+    session_id: raw.session_id,
+    decision: expectedDecision,
+    message:
+      typeof raw.message === 'string' && raw.message.trim()
+        ? raw.message
+        : `Candidate marked as '${expectedDecision}' successfully.`,
+  };
 }

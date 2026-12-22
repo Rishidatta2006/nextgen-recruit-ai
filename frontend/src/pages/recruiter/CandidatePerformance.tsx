@@ -27,12 +27,16 @@ import {
   partitionCandidateInterviews,
   validateInterviewRescheduleInput,
   validateInterviewScheduleInput,
+  type RecruiterAiInterviewDetail,
   type RecruiterApplicantsData,
   type RecruiterInterviewRecord,
   type RecruiterPostInterviewDecision,
   type RecruiterPreInterviewDecision,
 } from '../../types/recruiter';
 import {
+  downloadCandidateResume,
+  fetchRecruiterAiDetail,
+  fetchRecruiterAiSessions,
   fetchRecruiterApplicants,
   fetchRecruiterInterviews,
   formatRecruiterApiError,
@@ -40,6 +44,7 @@ import {
   rescheduleInterview,
   scheduleInterview,
   submitInterviewResult,
+  submitRecruiterAiDecision,
   submitRecruiterDecision,
 } from '../../services/recruiterService';
 
@@ -48,7 +53,8 @@ type PendingConfirmAction =
   | { kind: 'pre_reject' }
   | { kind: 'schedule'; scheduledTime: string; notes: string | null }
   | { kind: 'reschedule'; interviewId: number; currentTime: string; scheduledTime: string }
-  | { kind: 'post_result'; decision: RecruiterPostInterviewDecision };
+  | { kind: 'post_result'; decision: RecruiterPostInterviewDecision }
+  | { kind: 'ai_decision'; sessionId: number; decision: RecruiterPostInterviewDecision };
 
 interface ActionNotice {
   tone: 'success' | 'conflict' | 'uncertain' | 'error';
@@ -88,6 +94,8 @@ export function LiveRecruiterCandidatePerformance() {
   const [dataset, setDataset] = useState<RecruiterApplicantsData | null>(null);
   const [interviews, setInterviews] = useState<RecruiterInterviewRecord[] | null>(null);
   const [interviewsError, setInterviewsError] = useState<string | null>(null);
+  const [aiDetail, setAiDetail] = useState<RecruiterAiInterviewDetail | null>(null);
+  const [aiError, setAiError] = useState<string | null>(null);
   const [loading, setLoading] = useState(hasBothIds);
   const [error, setError] = useState<string | null>(null);
 
@@ -231,8 +239,14 @@ export function LiveRecruiterCandidatePerformance() {
     Promise.allSettled([
       fetchRecruiterApplicants(jobId, 'all', controller.signal),
       fetchRecruiterInterviews(controller.signal),
+      applicationId !== null
+        ? fetchRecruiterAiSessions(jobId, controller.signal).then((sessions) => {
+            const match = sessions.find((s) => s.application_id === applicationId);
+            return match ? fetchRecruiterAiDetail(match.session_id, controller.signal) : null;
+          })
+        : Promise.resolve(null),
     ])
-      .then(([appsRes, ivsRes]) => {
+      .then(([appsRes, ivsRes, aiRes]) => {
         if (
           !mountedRef.current ||
           reqIdRef.current !== reqId ||
@@ -254,6 +268,14 @@ export function LiveRecruiterCandidatePerformance() {
         } else if (!isRequestAborted(ivsRes.reason)) {
           setInterviews(null);
           setInterviewsError(formatRecruiterApiError(ivsRes.reason, 'interviews_load').message);
+        }
+
+        if (aiRes.status === 'fulfilled') {
+          setAiDetail(aiRes.value);
+          setAiError(null);
+        } else if (!isRequestAborted(aiRes.reason)) {
+          setAiDetail(null);
+          setAiError(formatRecruiterApiError(aiRes.reason, 'interviews_load').message);
         }
       })
       .finally(() => {
@@ -282,10 +304,17 @@ export function LiveRecruiterCandidatePerformance() {
     setLoading(true);
     setError(null);
     setInterviewsError(null);
+    setAiError(null);
     try {
-      const [appsRes, ivsRes] = await Promise.allSettled([
+      const [appsRes, ivsRes, aiRes] = await Promise.allSettled([
         fetchRecruiterApplicants(jobId, 'all', controller.signal),
         fetchRecruiterInterviews(controller.signal),
+        applicationId !== null
+          ? fetchRecruiterAiSessions(jobId, controller.signal).then((sessions) => {
+              const match = sessions.find((s) => s.application_id === applicationId);
+              return match ? fetchRecruiterAiDetail(match.session_id, controller.signal) : null;
+            })
+          : Promise.resolve(null),
       ]);
       if (
         !mountedRef.current ||
@@ -309,6 +338,14 @@ export function LiveRecruiterCandidatePerformance() {
         setInterviewsError(formatRecruiterApiError(ivsRes.reason, 'interviews_load').message);
       }
 
+      if (aiRes.status === 'fulfilled') {
+        setAiDetail(aiRes.value);
+        setAiError(null);
+      } else if (!isRequestAborted(aiRes.reason)) {
+        setAiDetail(null);
+        setAiError(formatRecruiterApiError(aiRes.reason, 'interviews_load').message);
+      }
+
       // Clear uncertain-mutation lock only after an authoritative refresh of both sources succeeds.
       if (appsRes.status === 'fulfilled' && ivsRes.status === 'fulfilled') {
         setUncertainLockKey((prev) => (prev === routeKey ? null : prev));
@@ -322,7 +359,7 @@ export function LiveRecruiterCandidatePerformance() {
         setLoading(false);
       }
     }
-  }, [hasBothIds, jobId, routeKey]);
+  }, [hasBothIds, jobId, applicationId, routeKey]);
 
   const returnPath = buildApplicantsReturnPath(jobId, returnFilter);
 
@@ -479,6 +516,7 @@ export function LiveRecruiterCandidatePerformance() {
       schedule: 'interview_schedule',
       reschedule: 'interview_reschedule',
       post_result: 'interview_result',
+      ai_decision: 'interview_result',
     } as const;
 
     try {
@@ -505,6 +543,12 @@ export function LiveRecruiterCandidatePerformance() {
           scheduled_time: activeAction.scheduledTime,
         });
         successMessage = `Interview #${res.interview_id ?? activeAction.interviewId} rescheduled to ${formatNaiveInterviewDateTime(res.scheduled_time)} (${serverTzLabel}). An audit log record was committed atomically and an in-app notification was queued (email delivery is not confirmed).`;
+      } else if (activeAction.kind === 'ai_decision') {
+        await submitRecruiterAiDecision(activeAction.sessionId, activeAction.decision);
+        successMessage =
+          activeAction.decision === 'selected'
+            ? 'Human selection decision recorded (terminal) for this text interview and application.'
+            : 'Human rejection decision recorded (terminal) for this text interview and application.';
       } else {
         await submitInterviewResult(applicationId, { decision: activeAction.decision });
         successMessage =
@@ -1165,6 +1209,131 @@ export function LiveRecruiterCandidatePerformance() {
               </p>
             </section>
 
+            {/* Text AI Interview Review (independent human review only) */}
+            {(aiDetail || aiError) && (
+              <section className="bg-surface border border-border rounded-xl p-6 space-y-4">
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div className="space-y-1">
+                    <h2 className="text-base font-semibold text-text-main">
+                      Text AI interview review
+                    </h2>
+                    <p className="text-xs text-text-muted">
+                      Job-relevant written responses only. No automated hiring recommendation,
+                      ranking, trust, or surveillance signals are displayed.
+                    </p>
+                  </div>
+                  {aiDetail && (
+                    <span className="px-2.5 py-1 rounded-md border border-border bg-bg text-xs font-medium text-text-main whitespace-nowrap">
+                      {aiDetail.evaluation_coverage === 'complete'
+                        ? `AI evaluation complete (${aiDetail.evaluated_answers}/${aiDetail.total_answers})`
+                        : aiDetail.evaluation_coverage === 'partial'
+                        ? `AI evaluation partial (${aiDetail.evaluated_answers}/${aiDetail.total_answers})`
+                        : `AI evaluation unavailable (${aiDetail.evaluated_answers}/${aiDetail.total_answers})`}
+                    </span>
+                  )}
+                </div>
+
+                {aiError && (
+                  <p className="text-xs text-danger leading-relaxed">
+                    Unable to load text AI interview review: {aiError}
+                  </p>
+                )}
+
+                {aiDetail && (
+                  <>
+                    <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-text-muted">
+                      <span>Session status: {aiDetail.status}</span>
+                      <span>
+                        Recorded answers: {aiDetail.total_answers}
+                      </span>
+                      {aiDetail.recruiter_decision && (
+                        <span>
+                          Recorded decision: {formatInterviewDecisionLabel(aiDetail.recruiter_decision) ?? aiDetail.recruiter_decision}
+                        </span>
+                      )}
+                    </div>
+
+                    {aiDetail.answers.length === 0 ? (
+                      <p className="text-sm text-text-muted">
+                        No written answers were recorded in this session.
+                      </p>
+                    ) : (
+                      <ul className="space-y-3">
+                        {aiDetail.answers.map((ans) => (
+                          <li
+                            key={ans.question_number}
+                            className="rounded-lg border border-border bg-bg/60 p-4 space-y-2"
+                          >
+                            <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-text-muted">
+                              <span>
+                                Question {ans.question_number}
+                                {ans.question_type ? ` · ${ans.question_type}` : ''}
+                              </span>
+                              <span>
+                                {ans.evaluation_available
+                                  ? 'AI evaluation available'
+                                  : 'Not evaluated by AI'}
+                              </span>
+                            </div>
+                            <p className="text-sm font-medium text-text-main">{ans.question}</p>
+                            <p className="text-sm text-text-main whitespace-pre-wrap leading-relaxed">
+                              {ans.transcript || 'No text recorded.'}
+                            </p>
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+
+                    {!permissions.isTerminal &&
+                      permissions.workflowState !== 'unknown' &&
+                      !permissions.hasPendingAtsNotice &&
+                      !aiDetail.recruiter_decision && (
+                        <div className="flex flex-wrap items-center gap-3 pt-2 border-t border-border">
+                          <button
+                            type="button"
+                            disabled={isMutating || isUncertainLocked}
+                            onClick={(e) => {
+                              lastTriggerRef.current = e.currentTarget;
+                              setAttestedKey(null);
+                              setConfirmState({
+                                key: routeKey,
+                                action: {
+                                  kind: 'ai_decision',
+                                  sessionId: aiDetail.session_id,
+                                  decision: 'selected',
+                                },
+                              });
+                            }}
+                            className="px-4 py-2 rounded-lg bg-primary text-primary-fg text-sm font-semibold hover:bg-primary-hover disabled:opacity-50 whitespace-nowrap cursor-pointer"
+                          >
+                            Record selection
+                          </button>
+                          <button
+                            type="button"
+                            disabled={isMutating || isUncertainLocked}
+                            onClick={(e) => {
+                              lastTriggerRef.current = e.currentTarget;
+                              setAttestedKey(null);
+                              setConfirmState({
+                                key: routeKey,
+                                action: {
+                                  kind: 'ai_decision',
+                                  sessionId: aiDetail.session_id,
+                                  decision: 'rejected',
+                                },
+                              });
+                            }}
+                            className="px-4 py-2 rounded-lg border border-danger/55 bg-danger/12 text-danger text-sm font-semibold hover:bg-danger/20 disabled:opacity-50 whitespace-nowrap cursor-pointer"
+                          >
+                            Record rejection
+                          </button>
+                        </div>
+                      )}
+                  </>
+                )}
+              </section>
+            )}
+
             {/* Human Review Guidance */}
             <section className="bg-surface border border-border rounded-xl p-6 space-y-2.5">
               <div className="flex items-start gap-2.5">
@@ -1214,9 +1383,23 @@ export function LiveRecruiterCandidatePerformance() {
                 </div>
               </dl>
               {candidate.has_resume && (
-                <p className="text-xs text-text-muted pt-1 leading-relaxed">
-                  Direct resume download requires a separately authorized backend endpoint.
-                </p>
+                <button
+                  type="button"
+                  onClick={() => {
+                    void downloadCandidateResume(candidate.application_id).catch((err) => {
+                      setNoticeState({
+                        key: routeKey,
+                        notice: {
+                          tone: 'error',
+                          message: formatRecruiterApiError(err, 'applicants_load').message,
+                        },
+                      });
+                    });
+                  }}
+                  className="inline-flex items-center justify-center px-3.5 py-1.5 rounded-lg border border-border bg-surface text-xs font-medium text-text-main hover:bg-surface-hover transition-colors whitespace-nowrap cursor-pointer"
+                >
+                  Download PDF resume
+                </button>
               )}
             </section>
 
@@ -1358,7 +1541,8 @@ export function LiveRecruiterCandidatePerformance() {
                 {pendingConfirm.kind === 'pre_reject' && 'Confirm terminal rejection'}
                 {pendingConfirm.kind === 'schedule' && 'Confirm interview schedule'}
                 {pendingConfirm.kind === 'reschedule' && 'Confirm interview reschedule'}
-                {pendingConfirm.kind === 'post_result' &&
+                {(pendingConfirm.kind === 'post_result' ||
+                  pendingConfirm.kind === 'ai_decision') &&
                   (pendingConfirm.decision === 'selected'
                     ? 'Confirm selection decision'
                     : 'Confirm terminal rejection')}
@@ -1415,6 +1599,29 @@ export function LiveRecruiterCandidatePerformance() {
                     existing interview atomically with an audit log record, and queues an in-app
                     notification (email delivery is not confirmed).
                   </p>
+                </>
+              )}
+              {pendingConfirm.kind === 'ai_decision' && (
+                <>
+                  <p>
+                    This records a terminal human{' '}
+                    <strong>{pendingConfirm.decision === 'selected' ? 'selection' : 'rejection'}</strong>{' '}
+                    decision for this text interview session and application. It is protected by an
+                    atomic audit log and strict first-writer-wins rules, and cannot be reversed here.
+                  </p>
+                  <label className="flex items-start gap-2.5 pt-1 text-xs text-text-main cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={hasInterviewAttestation}
+                      onChange={(e) => setAttestedKey(e.target.checked ? routeKey : null)}
+                      disabled={isMutating}
+                      className="mt-0.5 shrink-0"
+                    />
+                    <span>
+                      I confirm that I independently reviewed the candidate&apos;s recorded
+                      responses and am ready to record this terminal decision.
+                    </span>
+                  </label>
                 </>
               )}
               {pendingConfirm.kind === 'post_result' &&
@@ -1483,11 +1690,14 @@ export function LiveRecruiterCandidatePerformance() {
                 disabled={
                   isMutating ||
                   isUncertainLocked ||
-                  (pendingConfirm.kind === 'post_result' && !hasInterviewAttestation)
+                  ((pendingConfirm.kind === 'post_result' ||
+                    pendingConfirm.kind === 'ai_decision') &&
+                    !hasInterviewAttestation)
                 }
                 className={`px-4 py-2 rounded-lg text-sm font-semibold disabled:opacity-50 whitespace-nowrap cursor-pointer ${
                   pendingConfirm.kind === 'pre_reject' ||
-                  (pendingConfirm.kind === 'post_result' &&
+                  ((pendingConfirm.kind === 'post_result' ||
+                    pendingConfirm.kind === 'ai_decision') &&
                     pendingConfirm.decision === 'rejected')
                     ? 'border border-danger/55 bg-danger/12 text-danger hover:bg-danger/20'
                     : 'bg-primary text-primary-fg hover:bg-primary-hover'

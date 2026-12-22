@@ -406,12 +406,44 @@ export function LiveRecruiterDashboard() {
                       </li>
                     );
                   })}
+                  {(dashboard.job_status_counts.Unknown ?? 0) > 0 && (() => {
+                    const unknownCount = dashboard.job_status_counts.Unknown ?? 0;
+                    const widthPct =
+                      dashboard.total_jobs_posted > 0
+                        ? Math.round((unknownCount / dashboard.total_jobs_posted) * 100)
+                        : 0;
+                    return (
+                      <li key="Unknown" className="space-y-1.5">
+                        <div className="flex items-center justify-between gap-4 text-sm">
+                          <span className="font-medium text-text-main">Unknown</span>
+                          <span className="font-mono text-xs text-text-muted tabular-nums whitespace-nowrap">
+                            {unknownCount} {unknownCount === 1 ? 'job' : 'jobs'}
+                          </span>
+                        </div>
+                        <div
+                          role="img"
+                          aria-label={`Unknown: ${unknownCount} ${unknownCount === 1 ? 'job' : 'jobs'}`}
+                          className="h-2.5 rounded-full bg-surface-subtle overflow-hidden"
+                        >
+                          <div
+                            className="h-full rounded-full transition-[width] duration-300 bg-text-muted/50"
+                            style={{ width: `${Math.max(widthPct, 2)}%` }}
+                          />
+                        </div>
+                      </li>
+                    );
+                  })()}
                 </ul>
                 <p className="sr-only">
                   Job status summary:{' '}
-                  {RECRUITER_JOB_STATUS_ORDER.map(
-                    (status) => `${status} ${dashboard.job_status_counts[status]}`
-                  ).join(', ')}
+                  {[
+                    ...RECRUITER_JOB_STATUS_ORDER.map(
+                      (status) => `${status} ${dashboard.job_status_counts[status]}`
+                    ),
+                    ...((dashboard.job_status_counts.Unknown ?? 0) > 0
+                      ? [`Unknown ${dashboard.job_status_counts.Unknown}`]
+                      : []),
+                  ].join(', ')}
                   . Total {dashboard.total_jobs_posted}.
                 </p>
               </>

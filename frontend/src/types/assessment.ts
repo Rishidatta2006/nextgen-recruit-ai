@@ -47,6 +47,25 @@ export interface ExamStartData {
   expires_at: string | null;
 }
 
+export interface AssessmentAvailability {
+  mcq_enabled: boolean;
+  coding_enabled: boolean;
+  ai_interview_enabled: boolean;
+}
+
+export const UNAVAILABLE_ASSESSMENT_AVAILABILITY: AssessmentAvailability = {
+  mcq_enabled: false,
+  coding_enabled: false,
+  ai_interview_enabled: false,
+};
+
+export interface ExamMcqSummaryData {
+  score: number;
+  total_questions: number;
+  percentage: number;
+  status: 'pass' | 'fail';
+}
+
 export interface ExamSessionData {
   exam_id: number;
   application_id: number;
@@ -56,6 +75,7 @@ export interface ExamSessionData {
   expires_at: string | null;
   total_questions: number;
   questions: ExamQuestionItem[];
+  mcq_result: ExamMcqSummaryData | null;
 }
 
 export interface ExamSubmitAnswerItem {
@@ -387,6 +407,41 @@ export function parseExamStartResponse(raw: unknown): ExamStartData | null {
   };
 }
 
+export function parseAssessmentAvailabilityResponse(
+  raw: unknown
+): AssessmentAvailability | null {
+  if (!isRecord(raw) || raw.success !== true || !isRecord(raw.data)) {
+    return null;
+  }
+  const { mcq_enabled, coding_enabled, ai_interview_enabled } = raw.data;
+  if (
+    typeof mcq_enabled !== 'boolean' ||
+    typeof coding_enabled !== 'boolean' ||
+    typeof ai_interview_enabled !== 'boolean'
+  ) {
+    return null;
+  }
+  return { mcq_enabled, coding_enabled, ai_interview_enabled };
+}
+
+function parseExamMcqSummary(raw: unknown): ExamMcqSummaryData | null {
+  if (!isRecord(raw)) return null;
+  const score = asNonNegativeInt(raw.score);
+  const total_questions = asPositiveInt(raw.total_questions);
+  const percentage = asFiniteNumber(raw.percentage);
+  const status = raw.status === 'pass' || raw.status === 'fail' ? raw.status : null;
+  if (
+    score === null ||
+    total_questions === null ||
+    score > total_questions ||
+    percentage === null ||
+    status === null
+  ) {
+    return null;
+  }
+  return { score, total_questions, percentage, status };
+}
+
 export function parseExamSessionResponse(raw: unknown): ExamSessionData | null {
   if (!isRecord(raw) || !Array.isArray(raw.questions)) return null;
   const exam_id = asPositiveInt(raw.exam_id);
@@ -418,6 +473,7 @@ export function parseExamSessionResponse(raw: unknown): ExamSessionData | null {
     expires_at: asNullableString(raw.expires_at),
     total_questions,
     questions,
+    mcq_result: parseExamMcqSummary(raw.mcq_result),
   };
 }
 

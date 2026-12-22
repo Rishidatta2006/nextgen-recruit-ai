@@ -39,6 +39,9 @@ import {
   parsePositiveIntParam,
   parseRecruiterApplicantFilter,
   parseRecruiterApplicantsResponse,
+  parseRecruiterAiDecisionResponse,
+  parseRecruiterAiDetailResponse,
+  parseRecruiterAiSessionsResponse,
   parseRecruiterDashboardResponse,
   parseRecruiterDecisionResponse,
   parseRecruiterInterviewsResponse,
@@ -470,7 +473,7 @@ describe('types/recruiter job creation, status, deadlines, and filtering', () =>
     assert.equal(getJobStatusDisplay('Approved').toneClass, 'text-success');
     assert.equal(getJobStatusDisplay('Rejected').toneClass, 'text-danger');
     assert.equal(getJobStatusDisplay('Closed').label, 'Closed');
-    assert.equal(getJobStatusDisplay('Draft').label, 'Status unavailable');
+    assert.equal(getJobStatusDisplay('Draft').label, 'Unknown');
     assert.equal(getJobStatusDisplay('Active').isKnown, false);
   });
 
@@ -1564,5 +1567,110 @@ describe('types/recruiter interview scheduling, timezone safety, and human decis
     assert.ok(previewSrc.includes('View Sarah Jenkins sample review'), 'preview component must preserve original sample label');
     assert.ok(layoutSrc.includes('CandidatePerformancePreview'), 'preview route must load isolated preview module');
     assert.ok(!layoutSrc.includes("import('../../pages/recruiter/CandidatePerformance')"), 'preview bundle must not import live module');
+  });
+
+  it('handles Unknown legacy job statuses and recruiter text AI review contracts safely', () => {
+    const dash = parseRecruiterDashboardResponse({
+      has_profile: true,
+      recruiter_name: 'Rec',
+      total_jobs_posted: 3,
+      total_applicants: 0,
+      shortlisted_candidates: 0,
+      interviews_scheduled: 0,
+      selected_candidates: 0,
+      stage_counts: { Pending: 0, 'ATS Passed': 0, Shortlisted: 0, Selected: 0, Rejected: 0 },
+      job_status_counts: { 'Pending Approval': 1, Approved: 1, Rejected: 0, Closed: 0, Unknown: 1 },
+    });
+    assert.equal(dash?.job_status_counts.Unknown, 1);
+    assert.deepEqual(getJobStatusDisplay('Unknown'), {
+      label: 'Unknown',
+      toneClass: 'text-text-muted',
+      isKnown: false,
+    });
+    assert.equal(
+      parseRecruiterDashboardResponse({
+        has_profile: true,
+        recruiter_name: 'Rec',
+        total_jobs_posted: 1,
+        total_applicants: 0,
+        shortlisted_candidates: 0,
+        interviews_scheduled: 0,
+        selected_candidates: 0,
+        stage_counts: { Pending: 0, 'ATS Passed': 0, Shortlisted: 0, Selected: 0, Rejected: 0 },
+        job_status_counts: { 'Pending Approval': 0, Approved: 0, Rejected: 0, Closed: 0, Unknown: -1 },
+      }),
+      null
+    );
+
+    const sessions = parseRecruiterAiSessionsResponse({
+      success: true,
+      total: 1,
+      sessions: [
+        {
+          session_id: 7,
+          application_id: 12,
+          job_id: 3,
+          status: 'completed',
+          total_questions: 2,
+          max_questions: 2,
+          recruiter_decision: null,
+          created_at: '2026-12-22 10:00:00',
+          trust_score: 10,
+          hiring_signal: 'Do Not Hire',
+        },
+      ],
+    });
+    assert.equal(sessions?.length, 1);
+    assert.equal('trust_score' in sessions[0], false);
+    assert.equal('hiring_signal' in sessions[0], false);
+
+    const detail = parseRecruiterAiDetailResponse({
+      success: true,
+      session_id: 7,
+      status: 'completed',
+      total_answers: 2,
+      evaluated_answers: 1,
+      evaluation_coverage: 'partial',
+      recruiter_decision: null,
+      answers: [
+        {
+          question_number: 1,
+          question: 'Q1?',
+          question_type: 'technical',
+          transcript: 'A1',
+          evaluation_available: true,
+          scores: { overall: 0 },
+          time_used_s: 45,
+          time_expired: true,
+        },
+        {
+          question_number: 2,
+          question: 'Q2?',
+          question_type: 'behavioral',
+          transcript: 'A2',
+          evaluation_available: false,
+        },
+      ],
+    });
+    assert.equal(detail?.evaluation_coverage, 'partial');
+    assert.equal(detail?.answers[0].evaluation_available, true);
+    assert.equal(detail?.answers[1].evaluation_available, false);
+    assert.equal('scores' in detail.answers[0], false);
+    assert.equal('time_used_s' in detail.answers[0], false);
+
+    assert.deepEqual(
+      parseRecruiterAiDecisionResponse(
+        { success: true, session_id: 7, decision: 'selected', message: 'Recorded.' },
+        'selected'
+      ),
+      { session_id: 7, decision: 'selected', message: 'Recorded.' }
+    );
+    assert.equal(
+      parseRecruiterAiDecisionResponse(
+        { success: true, session_id: 7, decision: 'rejected' },
+        'selected'
+      ),
+      null
+    );
   });
 });
