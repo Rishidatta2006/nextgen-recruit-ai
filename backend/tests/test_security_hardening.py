@@ -334,7 +334,8 @@ def test_coding_admin_requires_superadmin(isolated_env):
 
 # ── Confidential coding test protection (Decision 3) ──────────────────────────
 
-def test_coding_exam_hides_test_cases_and_execution_output(isolated_env):
+def test_coding_exam_hides_test_cases_and_execution_output(isolated_env, monkeypatch):
+    monkeypatch.setenv("ASSESSMENT_CODING_ENABLED", "true")
     c, hdr, u, exams, q = (
         isolated_env["client"],
         isolated_env["hdr"],
@@ -373,17 +374,15 @@ def test_coding_exam_hides_test_cases_and_execution_output(isolated_env):
         ],
     }
 
-    with (
-        patch("app.routes.exam_coding_routes.submit_code_judge0", new=AsyncMock(return_value=mocked_eval)),
-        patch("app.routes.exam_coding_routes.get_ai_code_review", new=AsyncMock(return_value={"expert_score": 50.0, "review_summary": "ok"})),
-        patch("app.routes.exam_coding_routes.compute_metrics", return_value=None),
-    ):
+    with patch("app.routes.exam_coding_routes.submit_code_judge0", new=AsyncMock(return_value=mocked_eval)):
         submit_resp = c.post(
             "/exam/submit-code",
             json={"exam_id": exams["a_coding_open"].exam_id, "question_id": q.id, "code": "print(input())", "language": "python"},
             headers=hdr(u["applicant_a"]),
         )
     assert submit_resp.status_code == 200
+    assert submit_resp.json()["score"] == 0.0
+    assert submit_resp.json()["error_kind"] is None
     tr = submit_resp.json()["test_results"][0]
     assert set(tr.keys()) == {"id", "passed", "status", "time", "memory"}
     assert "LEAKED_SECRET_STDIN" not in str(tr)
@@ -417,8 +416,8 @@ def test_applicant_exam_and_coding_ownership(isolated_env):
     ).status_code == 403
     assert c.get(f"/coding-exam/submission/{subs['linked'].id}", headers=hdr(u["applicant_b"])).status_code == 403
 
-    # Applicant A can access own violations and submission
-    assert c.get(f"/exam/violations/{exams['a_open'].exam_id}", headers=hdr(u["applicant_a"])).status_code == 200
+    # Applicant A gets 503 on disabled violation monitoring, 200 on own historical submission
+    assert c.get(f"/exam/violations/{exams['a_open'].exam_id}", headers=hdr(u["applicant_a"])).status_code == 503
     assert c.get(f"/coding-exam/submission/{subs['linked'].id}", headers=hdr(u["applicant_a"])).status_code == 200
 
 
@@ -442,17 +441,17 @@ def test_recruiter_ownership_and_no_cross_user_score_leak(isolated_env):
     assert c.get(f"/coding-exam/submission/{subs['standalone'].id}", headers=hdr(u["recruiter_a"])).status_code == 403
     assert c.get(f"/coding-exam/submission/{subs['standalone'].id}", headers=hdr(u["superadmin"])).status_code == 200
 
-    # Recruiter A allowed on own exam logs & linked submission
-    assert c.get(f"/exam/logs/{exams['a_open'].exam_id}", headers=hdr(u["recruiter_a"])).status_code == 200
+    # Recruiter A receives 503 on disabled proctoring logs, 200 on own linked submission
+    assert c.get(f"/exam/logs/{exams['a_open'].exam_id}", headers=hdr(u["recruiter_a"])).status_code == 503
     assert c.get(f"/coding-exam/submission/{subs['linked'].id}", headers=hdr(u["recruiter_a"])).status_code == 200
 
-    # Wrong user_id returns 404 (no fallback to exam_id-only row)
+    # Behavioral score endpoints remain unconditionally disabled (503) even for owning recruiter
     from app.models.cheating_score import ExamBehavioralMetrics
     db = isolated_env["db"]
     db.add(ExamBehavioralMetrics(exam_id=exams["a_open"].exam_id, user_id=u["applicant_a"].user_id))
     db.commit()
-    assert c.get(f"/behavioral/score/{u['applicant_b'].user_id}/{exams['a_open'].exam_id}", headers=hdr(u["recruiter_a"])).status_code == 404
-    assert c.get(f"/behavioral/score/{u['applicant_a'].user_id}/{exams['a_open'].exam_id}", headers=hdr(u["recruiter_a"])).status_code == 200
+    assert c.get(f"/behavioral/score/{u['applicant_b'].user_id}/{exams['a_open'].exam_id}", headers=hdr(u["recruiter_a"])).status_code == 503
+    assert c.get(f"/behavioral/score/{u['applicant_a'].user_id}/{exams['a_open'].exam_id}", headers=hdr(u["recruiter_a"])).status_code == 503
 
 
 # ── Behavioral events auth, ownership & closed exam guard (Decision 7) ────────
@@ -477,20 +476,22 @@ def test_behavioral_events_auth_ownership_and_closed_exam(isolated_env):
         json={"exam_id": exams["a_closed"].exam_id, "events": event},
         headers=hdr(u["applicant_a"]),
     ).status_code == 409
-    # Active own exam succeeds (mocking Redis unavailable so no external dep)
+    # Active own exam is unconditionally disabled for legacy behavioral ingestion (503, zero writes)
     with patch("app.services.behavioral_service.get_redis", return_value=None):
-        ok_resp = c.post(
+        disabled_resp = c.post(
             "/behavioral/events",
             json={"exam_id": exams["a_open"].exam_id, "events": event},
             headers=hdr(u["applicant_a"]),
         )
-    assert ok_resp.status_code == 200
-    assert ok_resp.json()["success"] is True
+    assert disabled_resp.status_code == 503
+    from app.models.behavioral_event import BehavioralEvent
+    assert isolated_env["db"].query(BehavioralEvent).count() == 0
 
 
 # ── AI interview eligibility (Decision 2) ─────────────────────────────────────
 
-def test_ai_interview_eligibility_rules(isolated_env):
+def test_ai_interview_eligibility_rules(isolated_env, monkeypatch):
+    monkeypatch.setenv("ASSESSMENT_AI_INTERVIEW_ENABLED", "true")
     c, hdr, u, apps = isolated_env["client"], isolated_env["hdr"], isolated_env["users"], isolated_env["apps"]
 
     # ATS failed -> 403
@@ -617,46 +618,50 @@ def test_behavioral_websocket_auth_and_ownership(isolated_env):
                 pass
         assert exc.value.code == 4003
 
-        # Owning recruiter -> accepted
-        with c.websocket_connect(f"/behavioral/ws/{exam_id}?token={tok(u['recruiter_a'].user_id, 'recruiter')}") as ws:
-            msg = ws.receive_json()
-            assert msg["type"] == "connected"
+        # Owning recruiter -> auth passes, monitoring WebSocket unconditionally closed (4403)
+        with pytest.raises(WebSocketDisconnect) as exc:
+            with c.websocket_connect(f"/behavioral/ws/{exam_id}?token={tok(u['recruiter_a'].user_id, 'recruiter')}"):
+                pass
+        assert exc.value.code == 4403
 
-        # Superadmin -> accepted
-        with c.websocket_connect(f"/behavioral/ws/{exam_id}?token={tok(u['superadmin'].user_id, 'superadmin')}") as ws:
-            msg = ws.receive_json()
-            assert msg["type"] == "connected"
+        # Superadmin -> auth passes, monitoring WebSocket unconditionally closed (4403)
+        with pytest.raises(WebSocketDisconnect) as exc:
+            with c.websocket_connect(f"/behavioral/ws/{exam_id}?token={tok(u['superadmin'].user_id, 'superadmin')}"):
+                pass
+        assert exc.value.code == 4403
 
 
 # ── Endpoint rate limiting ────────────────────────────────────────────────────
 
-def test_endpoint_rate_limits_enforced(isolated_env):
+def test_endpoint_rate_limits_enforced(isolated_env, monkeypatch):
+    monkeypatch.setenv("ASSESSMENT_CODING_ENABLED", "true")
     c, hdr, u, exams = isolated_env["client"], isolated_env["hdr"], isolated_env["users"], isolated_env["exams"]
 
-    # POST /exam/run-code limited to 20/min per user/IP (Judge0 mocked)
+    # POST /exam/run-code limited to 20/min per user/IP (Judge0 mocked; requires active owned exam_id)
     mocked_run = {"stdout": "3\n", "stderr": None, "compile_output": None, "execution_time": 0.02, "status": "success", "status_description": "Accepted"}
     with patch("app.routes.exam_coding_routes.run_code_judge0", new=AsyncMock(return_value=mocked_run)):
         for _ in range(20):
-            r = c.post("/exam/run-code", json={"code": "print(3)", "language": "python", "custom_input": "1 2"}, headers=hdr(u["applicant_a"]))
+            r = c.post("/exam/run-code", json={"exam_id": exams["a_open"].exam_id, "code": "print(3)", "language": "python", "custom_input": "1 2"}, headers=hdr(u["applicant_a"]))
             assert r.status_code == 200
             # Sample/custom input execution output preserved (Decision 3)
             assert r.json()["stdout"] == "3\n"
-        r21 = c.post("/exam/run-code", json={"code": "print(3)", "language": "python", "custom_input": "1 2"}, headers=hdr(u["applicant_a"]))
+        r21 = c.post("/exam/run-code", json={"exam_id": exams["a_open"].exam_id, "code": "print(3)", "language": "python", "custom_input": "1 2"}, headers=hdr(u["applicant_a"]))
         assert r21.status_code == 429
 
-    # POST /behavioral/events limited to 30/min per user/IP (Redis mocked unavailable)
+    # POST /behavioral/events limited to 30/min per user/IP and unconditionally disabled (503)
     event = [{"event_type": "keystroke", "payload": {"key": "char"}}]
     with patch("app.services.behavioral_service.get_redis", return_value=None):
         for _ in range(30):
             r = c.post("/behavioral/events", json={"exam_id": exams["a_open"].exam_id, "events": event}, headers=hdr(u["applicant_a"]))
-            assert r.status_code == 200
+            assert r.status_code == 503
         r31 = c.post("/behavioral/events", json={"exam_id": exams["a_open"].exam_id, "events": event}, headers=hdr(u["applicant_a"]))
         assert r31.status_code == 429
 
 
 # ── Legacy coding submit & next-question confidentiality ──────────────────────
 
-def test_legacy_coding_submit_and_next_question_hide_secrets(isolated_env):
+def test_legacy_coding_submit_and_next_question_hide_secrets(isolated_env, monkeypatch):
+    monkeypatch.setenv("ASSESSMENT_CODING_ENABLED", "true")
     c, hdr, u, exams, q = (
         isolated_env["client"],
         isolated_env["hdr"],
@@ -693,10 +698,7 @@ def test_legacy_coding_submit_and_next_question_hide_secrets(isolated_env):
             }
         ],
     }
-    with (
-        patch("app.routes.coding_exam.submit_code_judge0", new=AsyncMock(return_value=mocked_eval)),
-        patch("app.routes.coding_exam.compute_metrics", return_value=None),
-    ):
+    with patch("app.routes.coding_exam.submit_code_judge0", new=AsyncMock(return_value=mocked_eval)):
         resp = c.post(
             "/coding-exam/submit",
             json={"question_id": q.id, "code": "print(input())", "language": "python"},
@@ -717,7 +719,8 @@ def test_legacy_coding_submit_and_next_question_hide_secrets(isolated_env):
 
 # ── Step 2C: AI interview eligibility edge cases (stale / cancelled / resume) ─
 
-def test_ai_interview_eligibility_edge_cases(isolated_env):
+def test_ai_interview_eligibility_edge_cases(isolated_env, monkeypatch):
+    monkeypatch.setenv("ASSESSMENT_AI_INTERVIEW_ENABLED", "true")
     from datetime import datetime, timedelta, timezone
     from app.models.ai_interview_session import AIInterviewSession
     from app.models.application import Application

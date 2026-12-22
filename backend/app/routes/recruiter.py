@@ -541,12 +541,47 @@ def get_applicants_for_job(
             continue
 
         coding_status_val = None
-        if coding_sub is not None and coding_sub.status is not None:
-            coding_status_val = (
+        coding_score_val = None
+        coding_passed_val = None
+        coding_total_val = None
+        if coding_sub is not None:
+            raw_cs = (
                 coding_sub.status.value
                 if hasattr(coding_sub.status, "value")
                 else str(coding_sub.status)
-            )
+            ) if coding_sub.status is not None else None
+            if raw_cs in ("error", "evaluating"):
+                # Unavailable/incomplete evaluations must not surface as failure,
+                # verified success, or a meaningful numeric grade.
+                coding_status_val = raw_cs
+                coding_score_val = None
+                coding_passed_val = None
+                coding_total_val = None
+            elif (
+                coding_sub.passed_tests is None
+                or coding_sub.total_tests is None
+                or coding_sub.total_tests <= 0
+                or coding_sub.score is None
+            ):
+                # Historical/unverified rows lacking test-count evidence cannot be
+                # presented as verified test correctness.
+                coding_status_val = "unavailable"
+                coding_score_val = None
+                coding_passed_val = None
+                coding_total_val = None
+            else:
+                expected_pct = round((coding_sub.passed_tests / coding_sub.total_tests) * 100.0, 2)
+                if abs(float(coding_sub.score) - expected_pct) > 0.1:
+                    # Do not reinterpret inconsistent/penalized legacy scores as test correctness.
+                    coding_status_val = "unavailable"
+                    coding_score_val = None
+                    coding_passed_val = None
+                    coding_total_val = None
+                else:
+                    coding_status_val = raw_cs
+                    coding_score_val = round(float(coding_sub.score), 1)
+                    coding_passed_val = coding_sub.passed_tests
+                    coding_total_val = coding_sub.total_tests
 
         result_list.append({
             "application_id": app.application_id,
@@ -587,13 +622,9 @@ def get_applicants_for_job(
             "rank": None,
 
             # Transparent, job-relevant coding test-case evidence (no hidden test inputs/outputs)
-            "test_case_score": (
-                round(float(coding_sub.score), 1)
-                if coding_sub is not None and coding_sub.score is not None
-                else None
-            ),
-            "coding_passed_tests": coding_sub.passed_tests if coding_sub is not None else None,
-            "coding_total_tests": coding_sub.total_tests if coding_sub is not None else None,
+            "test_case_score": coding_score_val,
+            "coding_passed_tests": coding_passed_val,
+            "coding_total_tests": coding_total_val,
             "coding_status": coding_status_val,
             "coding_submissions_count": coding_submissions_count,
         })

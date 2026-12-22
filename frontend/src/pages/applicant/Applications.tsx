@@ -305,12 +305,9 @@ export function LiveApplicantApplications() {
                         </Link>
                       )}
                       {app.status === 'ATS Passed' && (
-                        <Link
-                          to={`/applicant/exam/${app.application_id}`}
-                          className="px-3.5 py-1.5 rounded-lg border border-border bg-surface text-xs font-medium text-text-main hover:bg-surface-hover transition-colors whitespace-nowrap"
-                        >
-                          Assessment page (Step 9)
-                        </Link>
+                        <span className="px-3 py-1.5 rounded-lg border border-border bg-surface-subtle/60 text-xs text-text-muted whitespace-nowrap">
+                          Assessment currently disabled
+                        </span>
                       )}
                       {app.interview_scheduled && (
                         <Link
@@ -321,12 +318,9 @@ export function LiveApplicantApplications() {
                         </Link>
                       )}
                       {app.shortlisted && (
-                        <Link
-                          to={`/applicant/ai-interview/${app.application_id}`}
-                          className="px-3.5 py-1.5 rounded-lg border border-border bg-surface text-xs font-medium text-text-main hover:bg-surface-hover transition-colors whitespace-nowrap"
-                        >
-                          AI interview route (Step 9)
-                        </Link>
+                        <span className="px-3 py-1.5 rounded-lg border border-border bg-surface-subtle/60 text-xs text-text-muted whitespace-nowrap">
+                          Text AI interview currently disabled
+                        </span>
                       )}
                     </div>
                   </div>

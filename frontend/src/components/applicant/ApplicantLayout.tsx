@@ -141,6 +141,17 @@ export function LiveApplicantLayout({ children }: { children: React.ReactNode })
   ];
 
   const isFeedbackRoute = /^\/applicant\/feedback\/[^/]+$/.test(location.pathname);
+  const isExamRoute = /^\/applicant\/exam\/[^/]+$/.test(location.pathname);
+  const isAiInterviewRoute = /^\/applicant\/ai-interview\/[^/]+$/.test(location.pathname);
+  const isApplicationChildRoute = isFeedbackRoute || isExamRoute || isAiInterviewRoute;
+
+  const headerTitle = isFeedbackRoute
+    ? 'My Applications / Rejection feedback'
+    : isExamRoute
+    ? 'My Applications / Integrated assessment'
+    : isAiInterviewRoute
+    ? 'My Applications / AI interview'
+    : undefined;
 
   const handleSignOut = () => {
     logout();
@@ -156,8 +167,8 @@ export function LiveApplicantLayout({ children }: { children: React.ReactNode })
       userInitials={getInitialsFromName(displayName)}
       homePath="/applicant/dashboard"
       navItems={navItems}
-      headerTitle={isFeedbackRoute ? 'My Applications / Rejection feedback' : undefined}
-      activePathOverride={isFeedbackRoute ? '/applicant/applications' : undefined}
+      headerTitle={headerTitle}
+      activePathOverride={isApplicationChildRoute ? '/applicant/applications' : undefined}
       onSignOut={handleSignOut}
     >
       <div key={user?.user_id ?? 'anon'}>{children}</div>

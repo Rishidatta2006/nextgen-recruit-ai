@@ -257,8 +257,8 @@ export function LiveApplicantInterviews() {
           </section>
 
           <p className="text-xs text-text-muted leading-relaxed">
-            AI interview sessions, camera/microphone checks, and completed rubric summaries are
-            deferred to Step 9. No camera, microphone, or monitoring is active on this page.
+            Text-based AI interviews are currently disabled pending final activation review. No
+            camera, microphone, or monitoring is used on this page.
           </p>
         </>
       )}

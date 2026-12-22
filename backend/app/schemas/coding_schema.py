@@ -407,9 +407,17 @@ class CodingQuestionPublic(BaseModel):
 
 
 class RunCodeRequest(BaseModel):
+    exam_id: int
     code: str
     language: str           # 'python' | 'java' | 'cpp' | 'javascript' | 'c'
     custom_input: Optional[str] = ""
+
+    @field_validator("exam_id", mode="before")
+    @classmethod
+    def validate_exam_id(cls, v: Any) -> int:
+        if isinstance(v, bool) or not isinstance(v, int) or v < 1:
+            raise ValueError("exam_id must be a positive integer.")
+        return v
 
 
 class RunCodeResponse(BaseModel):
@@ -430,17 +438,25 @@ class ExamCodeSubmitRequest(BaseModel):
     code: str
     language: str
 
+    @field_validator("exam_id", "question_id", mode="before")
+    @classmethod
+    def validate_positive_ids(cls, v: Any, info) -> int:
+        if isinstance(v, bool) or not isinstance(v, int) or v < 1:
+            raise ValueError(f"{info.field_name} must be a positive integer.")
+        return v
+
 
 class ExamCodeSubmitResponse(BaseModel):
-    submission_id: int
-    passed_tests: int
-    total_tests: int
-    score: float            # 0–100 percentage
-    status: str             # 'passed' | 'failed' | 'partial' | 'error'
+    submission_id: Optional[int] = None
+    passed_tests: Optional[int] = None
+    total_tests: Optional[int] = None
+    score: Optional[float] = None  # Verified test correctness on 0–100 scale; None when unavailable
+    status: str  # 'passed' | 'partial' | 'failed' | 'compile_error' | 'runtime_error' | 'error'
     execution_time: Optional[float] = None
     has_next_question: bool = False
     message: Optional[str] = None
     test_results: Optional[List[Any]] = None
+    error_kind: Optional[str] = None
 
 
 # ── Legacy submit (kept for backward compat) ──────────────────────────────────
@@ -461,7 +477,10 @@ class CodeSubmissionOut(BaseModel):
     code: str
     language: str
     status: CodingStatus
-    score: float
+    score: Optional[float] = None  # Verified test correctness 0–100; None when unavailable/withheld
+    passed_tests: Optional[int] = None
+    total_tests: Optional[int] = None
+    score_basis: Optional[str] = None
     execution_time: Optional[float] = None
     memory_used: Optional[float] = None
     created_at: Optional[datetime] = None

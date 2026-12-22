@@ -12,7 +12,7 @@ Exam module:
 import json
 import logging
 import os
-from datetime import datetime
+from datetime import datetime, timedelta
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
 
@@ -34,28 +34,87 @@ from app.models.result import ExamResult
 from app.models.audit_log import AuditLog
 from app.models.exam_log import ExamLog
 from app.models.question_bank import QuestionBank
+from app.models.coding_question import CodingQuestion
+from app.models.coding_submission import CodingSubmission
 from app.schemas.exam_schema import (
     ExamStartResponse,
     ExamSessionResponse,
+    ExtendDeadlineRequest,
+    ExtendDeadlineResponse,
     QuestionForExam,
     ExamSubmitRequest,
     ExamResultResponse,
 )
+from app.services.judge0_service import validate_coding_question_config
 from app.schemas.notification_schema import ExamLogRequest
-from app.services.exam_service import get_questions_for_exam, calculate_result
+from app.services.exam_service import (
+    TOTAL_EXAM_QUESTIONS,
+    get_questions_for_exam,
+    calculate_result,
+)
 from app.services.notification_service import create_notification
+from app.schemas.question_schema import validate_stored_mcq_question
+from app.utils.application_status import lock_application_for_update
 from app.utils.security import get_current_user
 from app.utils.dependencies import (
-    check_ats_eligibility,
+    require_role,
     verify_applicant_owns_exam,
     verify_recruiter_or_admin_exam_access,
 )
-from app.config.ats_config import (
-    SHORTLIST_ATS_THRESHOLD,
-    SHORTLIST_EXAM_THRESHOLD,
+from app.config.assessment_config import (
+    DEFAULT_EXAM_DURATION_MINUTES,
+    is_coding_assessment_enabled,
+    require_legacy_monitoring_disabled,
+    require_mcq_exam_enabled,
 )
+from app.config.ats_config import ATS_SCORE_THRESHOLD
 
 router = APIRouter(prefix="/exam", tags=["Exam"])
+
+
+def _format_utc_iso(dt: datetime | None) -> str | None:
+    if dt is None:
+        return None
+    return dt.replace(microsecond=0).isoformat() + "Z"
+
+
+def _is_deadline_elapsed(session: ExamSession, now_utc: datetime) -> bool:
+    if session.expires_at is None:
+        return False
+    return now_utc > session.expires_at
+
+
+def _expire_session_if_elapsed(db: Session, session: ExamSession, now_utc: datetime) -> bool:
+    """
+    If session is in_progress and its server-authoritative deadline elapsed,
+    atomically transition status to expired without grading or creating results.
+    """
+    status_val = session.status.value if hasattr(session.status, "value") else str(session.status)
+    if status_val != "in_progress" or not _is_deadline_elapsed(session, now_utc):
+        return False
+    updated = (
+        db.query(ExamSession)
+        .filter(
+            ExamSession.exam_id == session.exam_id,
+            ExamSession.status == ExamStatus.in_progress,
+        )
+        .update({"status": ExamStatus.expired, "end_time": now_utc}, synchronize_session=False)
+    )
+    if updated == 1:
+        db.commit()
+        return True
+    db.rollback()
+    return False
+
+
+def _select_durable_coding_question_id(exam_db: Session) -> int | None:
+    """Pick the lowest-ID usable coding question to bind durably to a session."""
+    candidates = exam_db.query(CodingQuestion).order_by(CodingQuestion.id.asc()).all()
+    for q in candidates:
+        ok, _, _ = validate_coding_question_config(q)
+        if ok:
+            return q.id
+    return None
 
 
 # ── Helper: rebuild question list from stored exam_questions ─────────────────
@@ -82,22 +141,35 @@ def _build_question_list_from_session(
     q_map = {q.question_id: q for q in db_questions}
 
     result = []
+    seen_qids: set[int] = set()
     for eq in exam_questions:
-        q = q_map.get(eq.question_id)
-        if q:
-            result.append(
-                QuestionForExam(
-                    question_id=q.question_id,
-                    question_text=q.question_text,
-                    skill_tag=q.skill_tag,
-                    difficulty_level=q.difficulty_level.value,
-                    question_type=q.question_type.value,
-                    option_a=q.option_a,
-                    option_b=q.option_b,
-                    option_c=q.option_c,
-                    option_d=q.option_d,
-                )
+        if eq.question_id in seen_qids:
+            raise HTTPException(
+                status_code=503,
+                detail="Assigned exam questions contain duplicates and cannot be loaded safely.",
             )
+        seen_qids.add(eq.question_id)
+        q = q_map.get(eq.question_id)
+        if not q or validate_stored_mcq_question(q) is not None:
+            raise HTTPException(
+                status_code=503,
+                detail="An assigned exam question is unavailable or invalid for evaluation.",
+            )
+        diff_val = q.difficulty_level.value if hasattr(q.difficulty_level, "value") else str(q.difficulty_level)
+        type_val = q.question_type.value if hasattr(q.question_type, "value") else str(q.question_type)
+        result.append(
+            QuestionForExam(
+                question_id=q.question_id,
+                question_text=q.question_text,
+                skill_tag=q.skill_tag,
+                difficulty_level=diff_val,
+                question_type=type_val,
+                option_a=q.option_a,
+                option_b=q.option_b,
+                option_c=q.option_c,
+                option_d=q.option_d,
+            )
+        )
     return result
 
 
@@ -121,46 +193,64 @@ def start_exam(
     if current_user.role != "applicant":
         raise HTTPException(status_code=403, detail="Only applicants can start exams.")
 
-    # Enforce ATS eligibility for all users — no bypasses
-    application = check_ats_eligibility(application_id, db)
-
-    logger.info(
-        "[EXAM-ROUTE] ATS CHECK PASSED — application_id=%d | ats_score=%.2f%% | "
-        "eligibility_status=%d | user_id=%d",
-        application_id,
-        application.ats_score or 0.0,
-        application.eligibility_status,
-        current_user.user_id,
-    )
-
-    # ── Verify this application belongs to the current user ────────────────────
+    # Verify application existence and ownership before exposing disabled state
     from app.models.applicant import ApplicantProfile
     applicant_profile = db.query(ApplicantProfile).filter(
         ApplicantProfile.user_id == current_user.user_id
     ).first()
-
-    if not applicant_profile or applicant_profile.applicant_id != application.applicant_id:
+    app_row = db.query(Application).filter(
+        Application.application_id == application_id
+    ).first()
+    if not app_row:
+        raise HTTPException(status_code=404, detail="Application not found.")
+    if not applicant_profile or applicant_profile.applicant_id != app_row.applicant_id:
         raise HTTPException(
             status_code=403,
             detail="This application does not belong to your account."
         )
 
-    logger.info(
-        "[EXAM-ROUTE] APPLICANT CONFIRMED — applicant_id=%d | application_id=%d",
-        applicant_profile.applicant_id, application_id,
-    )
+    require_mcq_exam_enabled()
 
-    # ── Prevent duplicate exam sessions ─────────────────────────────────
-    existing_session = db.query(ExamSession).filter(
-        ExamSession.application_id == application_id
+    # End preliminary read snapshot before acquiring canonical Application lock.
+    db.rollback()
+    application = lock_application_for_update(db, application_id)
+    if not application:
+        db.rollback()
+        raise HTTPException(status_code=404, detail="Application not found.")
+
+    applicant_profile = db.query(ApplicantProfile).filter(
+        ApplicantProfile.user_id == current_user.user_id
     ).first()
-
-    if existing_session:
-        logger.warning(
-            "[EXAM-ROUTE] DUPLICATE SESSION BLOCKED — applicant_id=%d | "
-            "application_id=%d | existing_exam_id=%d",
-            applicant_profile.applicant_id, application_id, existing_session.exam_id,
+    if not applicant_profile or applicant_profile.applicant_id != application.applicant_id:
+        db.rollback()
+        raise HTTPException(
+            status_code=403,
+            detail="This application does not belong to your account."
         )
+
+    if (
+        application.eligibility_status != 1
+        or application.ats_score is None
+        or application.ats_score < ATS_SCORE_THRESHOLD
+    ):
+        db.rollback()
+        raise HTTPException(
+            status_code=403,
+            detail="Application is not eligible to start this exam.",
+        )
+
+    # Prevent duplicate sessions under the locked Application row (no schema
+    # unique constraint added so authorized future retakes remain possible).
+    existing_sessions = (
+        db.query(ExamSession)
+        .filter(ExamSession.application_id == application_id)
+        .with_for_update()
+        .populate_existing()
+        .all()
+    )
+    if existing_sessions:
+        existing_session = existing_sessions[-1]
+        db.rollback()
         raise HTTPException(
             status_code=409,
             detail=(
@@ -170,91 +260,103 @@ def start_exam(
             )
         )
 
-    # ── Fetch job & required skills ─────────────────────────────────────
     job = db.query(Job).filter(Job.job_id == application.job_id).first()
     if not job:
+        db.rollback()
         raise HTTPException(status_code=404, detail="Associated job not found.")
 
     raw_skills = job.required_skills or ""
     skills = [s.strip() for s in raw_skills.split(",") if s.strip()]
     job_title = job.title or ""
 
-    logger.info(
-        "[EXAM-ROUTE] JOB SKILLS — job_id=%d | title='%s' | required_skills=%s | applicant_id=%d",
-        job.job_id, job_title, skills, applicant_profile.applicant_id,
-    )
-
-    # NOTE: We no longer raise 400 for empty skills — exam_service v2 handles
-    # synonym expansion + role-based fallback + any-approved fallback gracefully.
-    if not skills:
-        logger.warning(
-            "[EXAM-ROUTE] No required_skills on job_id=%d title='%s' — using role-based fallback",
-            job.job_id, job_title,
-        )
-
-    # ── Select random questions from examdatabase (DB-driven, NOT static array) ──
-    logger.info(
-        "[EXAM-ROUTE] STARTING DB QUESTION SELECTION v2 — source=examdatabase | "
-        "applicant_id=%d | skills=%s | job_title='%s'",
-        applicant_profile.applicant_id, skills, job_title,
-    )
     selected_questions = get_questions_for_exam(
         skills, exam_db,
         applicant_id=applicant_profile.applicant_id,
         job_title=job_title,
     )
-
-    if not selected_questions:
-        logger.error(
-            "[EXAM-ROUTE] EMPTY QUESTION POOL (all tiers failed) — applicant_id=%d | skills=%s "
-            "job_title='%s' — examdatabase.question_bank has NO approved questions at all!",
-            applicant_profile.applicant_id, skills, job_title,
+    unique_ids = {q.question_id for q in selected_questions}
+    if len(selected_questions) < TOTAL_EXAM_QUESTIONS or len(unique_ids) != len(selected_questions):
+        db.rollback()
+        logger.warning(
+            "[EXAM-ROUTE] Insufficient valid MCQ pool — found=%d unique=%d required=%d application_id=%d",
+            len(selected_questions), len(unique_ids), TOTAL_EXAM_QUESTIONS, application_id,
         )
         raise HTTPException(
-            status_code=404,
-            detail=(
-                "No exam questions are available yet. "
-                "Please ask an administrator to run the question bank seed script."
+            status_code=503,
+            detail="Insufficient valid approved MCQ questions are currently available to start this exam.",
+        )
+
+    # Select one durable usable coding question when coding is enabled (fail closed
+    # so coding-required assessments cannot silently downgrade to MCQ-only).
+    assigned_coding_id = _select_durable_coding_question_id(exam_db)
+    if is_coding_assessment_enabled() and assigned_coding_id is None:
+        db.rollback()
+        logger.warning(
+            "[EXAM-ROUTE] Coding enabled but no usable coding question exists (application_id=%d).",
+            application_id,
+        )
+        raise HTTPException(
+            status_code=503,
+            detail="No usable coding questions are currently available to start this assessment.",
+        )
+    now_utc = datetime.utcnow()
+    expires_at = now_utc + timedelta(minutes=DEFAULT_EXAM_DURATION_MINUTES)
+
+    # Create ExamSession and ExamQuestion assignments in ONE atomic transaction
+    exam_session = ExamSession(
+        application_id=application_id,
+        start_time=now_utc,
+        expires_at=expires_at,
+        status=ExamStatus.in_progress,
+        assessment_phase="mcq",
+        assigned_coding_question_id=assigned_coding_id,
+        extra_time_minutes=0,
+    )
+    try:
+        db.add(exam_session)
+        db.flush()
+
+        for q in selected_questions:
+            db.add(
+                ExamQuestion(
+                    exam_id=exam_session.exam_id,
+                    question_id=q.question_id,
+                    candidate_answer=None,
+                    is_correct=None,
+                )
             )
-        )
 
-    # ── Create exam session (ONCE per application — no regeneration on refresh) ──
-    exam_session = ExamSession(application_id=application_id)
-    db.add(exam_session)
-    db.commit()
-    db.refresh(exam_session)
+        db.commit()
+        db.refresh(exam_session)
+    except Exception as exc:
+        db.rollback()
+        logger.error(
+            "[EXAM-ROUTE] Failed to start exam atomically (application_id=%d, error=%s).",
+            application_id,
+            type(exc).__name__,
+        )
+        raise HTTPException(status_code=500, detail="Failed to start exam session.")
 
     logger.info(
-        "[EXAM-ROUTE] SESSION CREATED — exam_id=%d | application_id=%d | applicant_id=%d",
-        exam_session.exam_id, application_id, applicant_profile.applicant_id,
+        "[EXAM-ROUTE] SESSION CREATED — exam_id=%d | application_id=%d | total=%d | coding_q=%s",
+        exam_session.exam_id, application_id, len(selected_questions), assigned_coding_id,
     )
 
-    # ── Persist question assignments (saved ONCE, never regenerated) ──────────
-    for q in selected_questions:
-        eq = ExamQuestion(
-            exam_id=exam_session.exam_id,
-            question_id=q.question_id,
-            candidate_answer=None,
-            is_correct=None,
-        )
-        db.add(eq)
-    db.commit()
-
-    logger.info(
-        "[EXAM-ROUTE] QUESTIONS STORED — exam_id=%d | question_ids=%s | applicant_id=%d",
-        exam_session.exam_id,
-        [q.question_id for q in selected_questions],
-        applicant_profile.applicant_id,
-    )
-
-    # ── Build response (correct_answer never exposed) ─────────────────────────
     question_list = [
         QuestionForExam(
             question_id=q.question_id,
             question_text=q.question_text,
             skill_tag=q.skill_tag,
-            difficulty_level=q.difficulty_level.value,
-            question_type=q.question_type.value,
+            difficulty_level=(
+                q.difficulty_level.value
+                if hasattr(q.difficulty_level, "value")
+                else str(q.difficulty_level)
+            ),
+            question_type=(
+                q.question_type.value
+                if hasattr(q.question_type, "value")
+                else str(q.question_type)
+            ),
             option_a=q.option_a,
             option_b=q.option_b,
             option_c=q.option_c,
@@ -268,6 +370,9 @@ def start_exam(
         application_id=application_id,
         total_questions=len(question_list),
         questions=question_list,
+        assessment_phase="mcq",
+        has_coding_phase=assigned_coding_id is not None,
+        expires_at=_format_utc_iso(exam_session.expires_at),
     )
 
 
@@ -309,6 +414,8 @@ def get_exam_session(
             detail="This application does not belong to your account."
         )
 
+    require_mcq_exam_enabled()
+
     exam_session = db.query(ExamSession).filter(
         ExamSession.application_id == application_id
     ).first()
@@ -324,8 +431,28 @@ def get_exam_session(
 
     # If submitted, return result summary instead of questions
     status_val = exam_session.status.value if hasattr(exam_session.status, "value") else str(exam_session.status)
+    phase_val = exam_session.assessment_phase or "mcq"
+    has_coding = exam_session.assigned_coding_question_id is not None
 
-    if status_val == "submitted":
+    if status_val == "in_progress" and _expire_session_if_elapsed(db, exam_session, datetime.utcnow()):
+        raise HTTPException(
+            status_code=409,
+            detail="Exam deadline has elapsed. Contact platform support for technical interruptions or accommodations.",
+        )
+
+    if status_val == "expired":
+        return ExamSessionResponse(
+            exam_id=exam_session.exam_id,
+            application_id=application_id,
+            status="expired",
+            assessment_phase=phase_val,
+            has_coding_phase=has_coding,
+            expires_at=_format_utc_iso(exam_session.expires_at),
+            total_questions=0,
+            questions=[],
+        )
+
+    if status_val == "submitted" or phase_val == "completed":
         exam_result = db.query(ExamResult).filter(
             ExamResult.exam_id == exam_session.exam_id
         ).first()
@@ -333,11 +460,26 @@ def get_exam_session(
             exam_id=exam_session.exam_id,
             application_id=application_id,
             status="submitted",
+            assessment_phase="completed",
+            has_coding_phase=has_coding,
+            expires_at=_format_utc_iso(exam_session.expires_at),
             total_questions=exam_result.total_questions if exam_result else 0,
             questions=[],  # No questions returned after submission
         )
 
-    # In-progress — re-fetch question list from DB (NO regeneration — same questions every time)
+    if phase_val == "coding":
+        return ExamSessionResponse(
+            exam_id=exam_session.exam_id,
+            application_id=application_id,
+            status="in_progress",
+            assessment_phase="coding",
+            has_coding_phase=True,
+            expires_at=_format_utc_iso(exam_session.expires_at),
+            total_questions=0,
+            questions=[],  # MCQ already completed; proceed to coding phase
+        )
+
+    # In-progress MCQ phase — re-fetch validated assigned questions
     logger.info(
         "[EXAM-ROUTE] SESSION RESUMED — exam_id=%d | application_id=%d | "
         "user_id=%d | source=exam_questions_table (DB, not regenerated)",
@@ -349,6 +491,9 @@ def get_exam_session(
         exam_id=exam_session.exam_id,
         application_id=application_id,
         status="in_progress",
+        assessment_phase="mcq",
+        has_coding_phase=has_coding,
+        expires_at=_format_utc_iso(exam_session.expires_at),
         total_questions=len(question_list),
         questions=question_list,
     )
@@ -415,6 +560,7 @@ def log_exam_event(
         raise HTTPException(status_code=403, detail="Only applicants can log exam events.")
 
     verify_applicant_owns_exam(payload.exam_session_id, current_user, db)
+    require_legacy_monitoring_disabled("Exam monitoring event logging")
 
     try:
         log_time = datetime.fromisoformat(payload.timestamp.replace("Z", "+00:00"))
@@ -544,6 +690,7 @@ def get_exam_violations(
         raise HTTPException(status_code=403, detail="Only applicants can fetch this.")
 
     session_obj, _, _ = verify_applicant_owns_exam(exam_id, current_user, db)
+    require_legacy_monitoring_disabled("Exam violation tracking")
 
     count = db.query(ExamLog).filter(
         ExamLog.exam_id == exam_id,
@@ -573,6 +720,7 @@ def get_exam_logs(
         raise HTTPException(status_code=403, detail="Access denied.")
 
     verify_recruiter_or_admin_exam_access(exam_id, current_user, db)
+    require_legacy_monitoring_disabled("Proctoring logs")
 
     logs = db.query(ExamLog).filter(ExamLog.exam_id == exam_id).all()
     return logs
@@ -600,13 +748,31 @@ def submit_exam(
     if current_user.role != "applicant":
         raise HTTPException(status_code=403, detail="Only applicants can submit exams.")
 
-    # ── Verify existence & ownership before revealing session status ──────────
-    _, application, _ = verify_applicant_owns_exam(exam_id, current_user, db)
+    # ── Verify existence & ownership before revealing session/activation status
+    _, initial_app, _ = verify_applicant_owns_exam(exam_id, current_user, db)
+    require_mcq_exam_enabled()
 
-    # ── Lock and reload ExamSession for atomic finalization ───────────────────
+    app_id_val = initial_app.application_id
+
+    # End preliminary snapshot and acquire canonical lock order:
+    # Application -> ExamSession
+    db.rollback()
+    locked_app = lock_application_for_update(db, app_id_val)
+    if not locked_app:
+        db.rollback()
+        raise HTTPException(status_code=404, detail="Application not found.")
+
+    from app.models.applicant import ApplicantProfile
+    caller_profile = db.query(ApplicantProfile).filter(
+        ApplicantProfile.user_id == current_user.user_id
+    ).first()
+    if not caller_profile or caller_profile.applicant_id != locked_app.applicant_id:
+        db.rollback()
+        raise HTTPException(status_code=403, detail="This exam does not belong to your account.")
+
     exam_session = (
         db.query(ExamSession)
-        .filter(ExamSession.exam_id == exam_id)
+        .filter(ExamSession.exam_id == exam_id, ExamSession.application_id == locked_app.application_id)
         .with_for_update()
         .populate_existing()
         .first()
@@ -615,6 +781,7 @@ def submit_exam(
         db.rollback()
         raise HTTPException(status_code=404, detail="Exam session not found.")
 
+    now_utc = datetime.utcnow()
     status_val = exam_session.status.value if hasattr(exam_session.status, "value") else str(exam_session.status)
     if status_val == "blocked":
         db.rollback()
@@ -622,11 +789,33 @@ def submit_exam(
             status_code=403,
             detail=f"Exam blocked due to excessive violations. {_support_contact_message()}"
         )
+    if status_val == "in_progress" and _is_deadline_elapsed(exam_session, now_utc):
+        exam_session.status = ExamStatus.expired
+        exam_session.end_time = now_utc
+        db.commit()
+        raise HTTPException(
+            status_code=409,
+            detail="Exam deadline has elapsed. Contact platform support for technical interruptions or accommodations.",
+        )
+    elif status_val == "expired":
+        db.rollback()
+        raise HTTPException(
+            status_code=409,
+            detail="Exam deadline has elapsed. Contact platform support for technical interruptions or accommodations.",
+        )
     elif status_val != "in_progress":
         db.rollback()
         raise HTTPException(
             status_code=400,
             detail=f"Exam is already '{status_val}'. Cannot re-submit a completed exam."
+        )
+
+    phase_val = exam_session.assessment_phase or "mcq"
+    if phase_val != "mcq":
+        db.rollback()
+        raise HTTPException(
+            status_code=409,
+            detail="MCQ phase has already been submitted for this exam session.",
         )
 
     existing_result = db.query(ExamResult).filter(ExamResult.exam_id == exam_id).first()
@@ -637,7 +826,7 @@ def submit_exam(
             detail="Exam result has already been recorded for this session."
         )
 
-    # ── Fetch assigned questions ──────────────────────────────────────────────
+    # Fetch assigned questions and verify uniqueness before reading/grading
     exam_questions = db.query(ExamQuestion).filter(
         ExamQuestion.exam_id == exam_id
     ).all()
@@ -646,49 +835,87 @@ def submit_exam(
         db.rollback()
         raise HTTPException(status_code=404, detail="No questions found for this exam.")
 
-    # ── Build answer lookup: question_id → submitted answer ──────────────────
-    answer_map = {item.question_id: item.answer.upper() for item in payload.answers}
-
-    # ── Fetch correct answers from examdatabase ───────────────────────────────
     question_ids = [eq.question_id for eq in exam_questions]
+    assigned_ids = set(question_ids)
+    if len(assigned_ids) != len(question_ids):
+        db.rollback()
+        raise HTTPException(
+            status_code=503,
+            detail="Assigned exam questions contain duplicate records. Your exam was not graded or submitted.",
+        )
+
+    # Validate submitted answers belong strictly to assigned questions
+    answer_map: dict[int, str] = {}
+    for item in payload.answers:
+        if item.question_id not in assigned_ids:
+            db.rollback()
+            raise HTTPException(
+                status_code=400,
+                detail="Submitted answer references a question that is not assigned to this exam.",
+            )
+        answer_map[item.question_id] = item.answer
+
+    # Fetch and validate ALL assigned QuestionBank rows BEFORE staging any writes
     db_questions = exam_db.query(QuestionBank).filter(
         QuestionBank.question_id.in_(question_ids)
     ).all()
-    correct_map = {q.question_id: (q.correct_answer or "").upper() for q in db_questions}
+    q_map = {q.question_id: q for q in db_questions}
 
-    # ── Score each question (staged in same transaction — no partial commit) ──
+    correct_map: dict[int, str] = {}
+    for qid in question_ids:
+        q = q_map.get(qid)
+        if q is None:
+            db.rollback()
+            logger.error("[EXAM-ROUTE] Missing QuestionBank row question_id=%d for exam_id=%d", qid, exam_id)
+            raise HTTPException(
+                status_code=503,
+                detail="An assigned exam question is unavailable for evaluation. Your exam was not submitted or graded.",
+            )
+        if validate_stored_mcq_question(q) is not None:
+            db.rollback()
+            logger.error("[EXAM-ROUTE] Invalid QuestionBank row question_id=%d for exam_id=%d", qid, exam_id)
+            raise HTTPException(
+                status_code=503,
+                detail="An assigned exam question has invalid evaluation configuration. Your exam was not submitted or graded.",
+            )
+        correct_map[qid] = q.correct_answer.strip().upper()
+
+    # Score each assigned question (genuinely unanswered -> candidate_answer=None, is_correct=False)
     scored = []
     for eq in exam_questions:
-        candidate_ans = answer_map.get(eq.question_id, "")
-        correct_ans_val = correct_map.get(eq.question_id, "")
-        is_correct = (candidate_ans == correct_ans_val) if candidate_ans else False
+        candidate_ans = answer_map.get(eq.question_id)
+        correct_ans_val = correct_map[eq.question_id]
+        is_correct = (candidate_ans == correct_ans_val) if candidate_ans is not None else False
 
-        eq.candidate_answer = candidate_ans if candidate_ans else None
+        eq.candidate_answer = candidate_ans
         eq.is_correct = is_correct
         scored.append({"is_correct": is_correct})
 
-    # ── Calculate result ──────────────────────────────────────────────────────
     result_data = calculate_result(scored)
-
-    # ── Shortlisting logic ────────────────────────────────────────────────────
-    ats_score = application.ats_score if application else 0.0
     exam_percentage = result_data["percentage"]
-    application_id_val = exam_session.application_id
+    application_id_val = locked_app.application_id
 
-    is_shortlisted = (
-        ats_score >= SHORTLIST_ATS_THRESHOLD
-        and exam_percentage >= SHORTLIST_EXAM_THRESHOLD
+    # Stage result, phase transition, and neutral audit atomically.
+    # If a coding question is assigned, advance assessment_phase -> 'coding'
+    # and KEEP ExamSession.status = in_progress (do not prematurely close!).
+    has_coding_phase = exam_session.assigned_coding_question_id is not None
+    next_phase = "coding" if has_coding_phase else "completed"
+    next_status = ExamStatus.in_progress if has_coding_phase else ExamStatus.submitted
+    next_end_time = None if has_coding_phase else now_utc
+    audit_decision = "mcq_submitted" if has_coding_phase else "exam_submitted"
+    audit_reason = (
+        f"MCQ completed ({result_data['score']}/{result_data['total_questions']}); advancing to coding phase."
+        if has_coding_phase
+        else f"Exam completed ({result_data['score']}/{result_data['total_questions']}); awaiting recruiter review."
     )
 
-    # ── Stage result, conditional lock transition, and audit atomically ───────
-    now_utc = datetime.utcnow()
     exam_result = ExamResult(
         exam_id=exam_id,
         score=result_data["score"],
         total_questions=result_data["total_questions"],
-        percentage=result_data["percentage"],
+        percentage=exam_percentage,
         status=result_data["status"],
-        shortlisted=is_shortlisted,
+        shortlisted=False,
         submitted_at=now_utc,
     )
     db.add(exam_result)
@@ -698,9 +925,14 @@ def submit_exam(
         .filter(
             ExamSession.exam_id == exam_id,
             ExamSession.status == ExamStatus.in_progress,
+            ExamSession.assessment_phase == "mcq",
         )
         .update(
-            {"status": ExamStatus.submitted, "end_time": now_utc},
+            {
+                "status": next_status,
+                "assessment_phase": next_phase,
+                "end_time": next_end_time,
+            },
             synchronize_session=False,
         )
     )
@@ -711,11 +943,10 @@ def submit_exam(
             detail="Exam session state changed concurrently and could not be submitted.",
         )
 
-    shortlist_label = "shortlisted" if is_shortlisted else "not_shortlisted"
     audit = AuditLog(
         application_id=application_id_val,
-        decision=shortlist_label,
-        reason=f"ATS: {ats_score:.1f}%, Exam: {exam_percentage:.1f}%",
+        decision=audit_decision,
+        reason=audit_reason,
         timestamp=now_utc,
     )
     db.add(audit)
@@ -729,88 +960,16 @@ def submit_exam(
 
     db.refresh(exam_result)
 
-    # Notifications (after commit only)
-    if is_shortlisted:
-        create_notification(
-            current_user.user_id,
-            (
-                f"Congratulations! You have been shortlisted for the position "
-                f"(Application ID: {application_id_val}). "
-                f"A recruiter will contact you soon."
-            ),
-            db
+    # Neutral post-commit notification (no automatic shortlist or rejection claim)
+    notif_msg = (
+        f"MCQ phase submitted for Application ID: {application_id_val}. Proceed to the coding phase."
+        if has_coding_phase
+        else (
+            f"Your exam submission for Application ID: {application_id_val} has been recorded "
+            f"(Score: {exam_percentage:.1f}%). It is awaiting recruiter review."
         )
-    elif result_data["status"] == "pass":
-        create_notification(
-            current_user.user_id,
-            (
-                f"You passed the exam for Application ID: {application_id_val}. "
-                f"Score: {exam_percentage:.1f}%. Please wait for recruiter review."
-            ),
-            db
-        )
-    else:
-        create_notification(
-            current_user.user_id,
-            (
-                f"You did not pass the exam for Application ID: {application_id_val}. "
-                f"Score: {exam_percentage:.1f}%. Keep improving and try other openings!"
-            ),
-            db
-        )
-        # ── Generate rejection explanation on exam fail ────────────────
-        try:
-            from app.services.rejection_explanation_service import generate_rejection_explanation
-            import json as _json
-
-            _job = db.query(Job).filter(Job.job_id == application.job_id).first()
-            _required_skills = [s.strip() for s in (_job.required_skills or "").split(",") if s.strip()] if _job else []
-            _job_title = _job.title if _job else "the applied role"
-
-            from app.models.applicant import ApplicantProfile
-            _profile = db.query(ApplicantProfile).filter(
-                ApplicantProfile.applicant_id == application.applicant_id
-            ).first()
-            _resume_skills = [s.strip() for s in (_profile.skills or "").split(",") if s.strip()] if _profile else []
-            _candidate_profile = ""
-            if _profile:
-                _parts = []
-                if _profile.skills: _parts.append(f"Skills: {_profile.skills}")
-                if _profile.experience: _parts.append(f"Experience: {_profile.experience}")
-                if _profile.education: _parts.append(f"Education: {_profile.education}")
-                _candidate_profile = " | ".join(_parts)
-
-            explanation = generate_rejection_explanation(
-                stage="EXAM",
-                candidate_profile=_candidate_profile,
-                resume_skills=_resume_skills,
-                job_title=_job_title,
-                job_description=_job.description if _job else "",
-                required_skills=_required_skills,
-                score=round(exam_percentage, 1),
-                threshold=SHORTLIST_EXAM_THRESHOLD,
-                failure_reasons=[
-                    f"Exam score {exam_percentage:.1f}% is below the required {SHORTLIST_EXAM_THRESHOLD}% threshold",
-                    f"Total questions: {result_data['total_questions']}, correct: {result_data['score']}",
-                ],
-                evaluation_data={
-                    "score": result_data["score"],
-                    "total_questions": result_data["total_questions"],
-                    "percentage": exam_percentage,
-                    "status": result_data["status"],
-                },
-            )
-            application.rejection_explanation_json = _json.dumps(explanation)
-            db.commit()
-            logger.info(
-                "[EXAM-ROUTE] Rejection explanation generated for application_id=%d",
-                application_id_val,
-            )
-        except Exception as _exc:
-            db.rollback()
-            logger.warning(
-                "[EXAM-ROUTE] Could not generate rejection explanation: %s", type(_exc).__name__
-            )
+    )
+    create_notification(current_user.user_id, notif_msg, db)
 
     return ExamResultResponse(
         exam_id=exam_id,
@@ -818,6 +977,104 @@ def submit_exam(
         total_questions=result_data["total_questions"],
         percentage=result_data["percentage"],
         status=result_data["status"],
-        shortlisted=is_shortlisted,
-        message=None,
+        shortlisted=False,
+        assessment_phase=next_phase,
+        message=(
+            "MCQ phase submitted. Proceed to the coding phase."
+            if has_coding_phase
+            else "Exam submitted and awaiting recruiter review."
+        ),
+    )
+
+
+# ── POST /exam/{exam_id}/extend-deadline (accommodations / interruptions) ────
+
+@router.post("/{exam_id}/extend-deadline", response_model=ExtendDeadlineResponse)
+def extend_exam_deadline(
+    exam_id: int,
+    payload: ExtendDeadlineRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_role("superadmin")),
+):
+    """
+    Superadmin-only recovery for technical interruptions and accessibility
+    accommodations. Extends expires_at under canonical Application -> ExamSession
+    locking without altering scores, decisions, or monitoring state.
+    Never reopens completed/submitted or blocked sessions.
+    """
+    _ = current_user
+    initial = db.query(ExamSession).filter(ExamSession.exam_id == exam_id).first()
+    if not initial:
+        raise HTTPException(status_code=404, detail="Exam session not found.")
+
+    app_id = initial.application_id
+    db.rollback()
+
+    locked_app = lock_application_for_update(db, app_id)
+    if not locked_app:
+        db.rollback()
+        raise HTTPException(status_code=404, detail="Application not found.")
+
+    session = (
+        db.query(ExamSession)
+        .filter(ExamSession.exam_id == exam_id, ExamSession.application_id == locked_app.application_id)
+        .with_for_update()
+        .populate_existing()
+        .first()
+    )
+    if not session:
+        db.rollback()
+        raise HTTPException(status_code=404, detail="Exam session not found.")
+
+    status_val = session.status.value if hasattr(session.status, "value") else str(session.status)
+    phase_val = session.assessment_phase or "mcq"
+    if status_val in ("submitted", "blocked") or phase_val == "completed":
+        db.rollback()
+        raise HTTPException(
+            status_code=409,
+            detail=f"Cannot extend deadline for a session with status='{status_val}' and phase='{phase_val}'.",
+        )
+
+    # Guard against reopening an expired session that already holds final coding evidence
+    if db.query(CodingSubmission).filter(CodingSubmission.exam_id == exam_id).first():
+        db.rollback()
+        raise HTTPException(
+            status_code=409,
+            detail="Cannot reopen an exam session that already has a recorded coding submission.",
+        )
+
+    now_utc = datetime.utcnow()
+    base_time = session.expires_at if (session.expires_at and session.expires_at > now_utc) else now_utc
+    new_expires_at = base_time + timedelta(minutes=payload.minutes)
+
+    session.expires_at = new_expires_at
+    if payload.is_accommodation:
+        session.extra_time_minutes = (session.extra_time_minutes or 0) + payload.minutes
+    if status_val == "expired":
+        session.status = ExamStatus.in_progress
+        session.end_time = None
+
+    audit = AuditLog(
+        application_id=locked_app.application_id,
+        decision="exam_deadline_extended",
+        reason=f"Extended by {payload.minutes}m (accommodation={payload.is_accommodation}): {payload.reason}",
+        timestamp=now_utc,
+    )
+    db.add(audit)
+
+    try:
+        db.commit()
+        db.refresh(session)
+    except Exception:
+        db.rollback()
+        logger.error("[EXAM-ROUTE] Failed to extend deadline for exam_id=%d", exam_id)
+        raise HTTPException(status_code=500, detail="Failed to extend exam deadline.")
+
+    return ExtendDeadlineResponse(
+        exam_id=session.exam_id,
+        status=session.status.value if hasattr(session.status, "value") else str(session.status),
+        assessment_phase=session.assessment_phase or "mcq",
+        expires_at=_format_utc_iso(session.expires_at) or "",
+        extra_time_minutes=session.extra_time_minutes or 0,
+        message=f"Deadline extended by {payload.minutes} minutes.",
     )

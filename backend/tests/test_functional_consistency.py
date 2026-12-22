@@ -527,6 +527,7 @@ def test_background_ats_wrapper_session_ownership_and_guards(env):
 
 
 def test_exam_log_closed_assessment_returns_409_and_safe_errors(env, monkeypatch):
+    monkeypatch.setenv("ASSESSMENT_MCQ_ENABLED", "true")
     from app.models.ai_interview_session import AIInterviewSession
     from app.models.application import Application
     from app.models.exam import ExamSession, ExamStatus
@@ -542,22 +543,21 @@ def test_exam_log_closed_assessment_returns_409_and_safe_errors(env, monkeypatch
     db.add_all([es_open, es_closed, es_blocked])
     db.commit()
 
-    # Open exam accepts valid log
+    # Legacy proctoring event ingestion is unconditionally disabled (503, zero writes)
     r_ok = c.post(
         "/exam/log",
         json={"exam_session_id": es_open.exam_id, "event_type": "TAB_SWITCH", "timestamp": "2026-12-20T10:00:00Z"},
         headers=hdr(u["app_full"]),
     )
-    assert r_ok.status_code == 200
+    assert r_ok.status_code == 503
 
-    # Closed exam rejects late event with 409 and does NOT insert log or mutate status
     r_closed = c.post(
         "/exam/log",
         json={"exam_session_id": es_closed.exam_id, "event_type": "TAB_SWITCH", "timestamp": "2026-12-20T10:00:00Z"},
         headers=hdr(u["app_full"]),
     )
-    assert r_closed.status_code == 409
-    assert db.query(ExamLog).filter(ExamLog.exam_id == es_closed.exam_id).count() == 0
+    assert r_closed.status_code == 503
+    assert db.query(ExamLog).count() == 0
     db.refresh(es_closed)
     assert es_closed.status == ExamStatus.submitted
 
@@ -580,9 +580,11 @@ def test_exam_log_closed_assessment_returns_409_and_safe_errors(env, monkeypatch
     db.commit()
     db.add(AIInterviewAnswer(session_id=sess.session_id, question_number=1, question_text="Q1", transcript="A1"))
     db.commit()
-    with patch("app.routes.ai_interview.de_service.run_decision_engine", side_effect=RuntimeError("SECRET_INTERNAL_STACK")):
+    # Automated Decision Engine re-run is unconditionally disabled (503, never leaks internals)
+    with patch("app.routes.ai_interview.de_service.run_decision_engine", side_effect=RuntimeError("SECRET_INTERNAL_STACK")) as mock_de:
         r_de = c.post(f"/ai-interview/recruiter/session/{sess.session_id}/rerun-decision", headers=hdr(u["rec"]))
-    assert r_de.status_code == 500
+    assert r_de.status_code == 503
+    assert mock_de.call_count == 0
     assert "SECRET_INTERNAL_STACK" not in r_de.json()["detail"]
 
 
@@ -933,7 +935,8 @@ def test_ats_conditional_writes_interleaving_and_technical_failure(env, tmp_path
         fresh3.close()
 
 
-def test_exam_finalization_atomicity_duplicates_and_rollback(env):
+def test_exam_finalization_atomicity_duplicates_and_rollback(env, monkeypatch):
+    monkeypatch.setenv("ASSESSMENT_MCQ_ENABLED", "true")
     """
     Verifies single-transaction exam submission/logging, duplicate guards,
     and rollback integrity in SQLite (does NOT prove MySQL FOR UPDATE locking).
@@ -994,7 +997,7 @@ def test_exam_finalization_atomicity_duplicates_and_rollback(env):
     finally:
         fresh.close()
 
-    # 3. Clean submit succeeds atomically; duplicate submit returns 400; late log returns 409
+    # 3. Clean submit succeeds atomically; duplicate submit returns 400; legacy log stays disabled (503)
     r_ok = c.post(f"/exam/submit/{es.exam_id}", json={"answers": [{"question_id": q1.question_id, "answer": "B"}]}, headers=hdr(u["app_full"]))
     assert r_ok.status_code == 200
     assert r_ok.json()["status"] == "pass"
@@ -1002,26 +1005,16 @@ def test_exam_finalization_atomicity_duplicates_and_rollback(env):
     assert c.post(f"/exam/submit/{es.exam_id}", json={"answers": [{"question_id": q1.question_id, "answer": "B"}]}, headers=hdr(u["app_full"])).status_code == 400
     assert db.query(ExamResult).filter(ExamResult.exam_id == es.exam_id).count() == 1
     assert db.query(AuditLog).filter(AuditLog.application_id == a.application_id).count() == 1
-    assert c.post("/exam/log", json={"exam_session_id": es.exam_id, "event_type": "TAB_SWITCH", "timestamp": "2026-12-20T10:00:00Z"}, headers=hdr(u["app_full"])).status_code == 409
+    assert c.post("/exam/log", json={"exam_session_id": es.exam_id, "event_type": "TAB_SWITCH", "timestamp": "2026-12-20T10:00:00Z"}, headers=hdr(u["app_full"])).status_code == 503
     assert db.query(ExamLog).filter(ExamLog.exam_id == es.exam_id).count() == 0
 
-    # 4. 5th violation atomically blocks session; commit failure leaves zero orphaned log
-    for i in range(4):
-        assert c.post("/exam/log", json={"exam_session_id": es_log.exam_id, "event_type": "TAB_SWITCH", "timestamp": f"2026-12-20T10:0{i}:00Z"}, headers=hdr(u["app_full"])).status_code == 200
-    with patch.object(db, "commit", side_effect=RuntimeError("LOG_FAIL")):
-        r_lfail = c.post("/exam/log", json={"exam_session_id": es_log.exam_id, "event_type": "TAB_SWITCH", "timestamp": "2026-12-20T10:04:00Z"}, headers=hdr(u["app_full"]))
-    assert r_lfail.status_code == 500
-    fresh2 = Session()
-    try:
-        assert fresh2.query(ExamSession).filter(ExamSession.exam_id == es_log.exam_id).first().status == ExamStatus.in_progress
-        assert fresh2.query(ExamLog).filter(ExamLog.exam_id == es_log.exam_id).count() == 4
-    finally:
-        fresh2.close()
-
-    r_5 = c.post("/exam/log", json={"exam_session_id": es_log.exam_id, "event_type": "TAB_SWITCH", "timestamp": "2026-12-20T10:05:00Z"}, headers=hdr(u["app_full"]))
-    assert r_5.status_code == 200 and r_5.json()["is_blocked"] is True
-    assert db.query(ExamSession).filter(ExamSession.exam_id == es_log.exam_id).first().status == ExamStatus.blocked
-    assert db.query(Notification).count() >= 2
+    # 4. Punitive violation logging / auto-blocking remains unconditionally disabled (503, zero writes)
+    for i in range(5):
+        r_disabled = c.post("/exam/log", json={"exam_session_id": es_log.exam_id, "event_type": "TAB_SWITCH", "timestamp": f"2026-12-20T10:0{i}:00Z"}, headers=hdr(u["app_full"]))
+        assert r_disabled.status_code == 503
+    assert db.query(ExamLog).filter(ExamLog.exam_id == es_log.exam_id).count() == 0
+    db.refresh(es_log)
+    assert es_log.status == ExamStatus.in_progress
 
 
 def test_all_decision_endpoints_and_scheduling_parity(env):

@@ -423,7 +423,8 @@ def test_coding_create_rollback_sanitized_logging_and_rate_limit(c_env, caplog):
     assert "Retry-After" in r_429.headers
 
 
-def test_step8c1_legacy_nonlist_json_confidentiality_fail_closed_and_validation_sanitization(c_env):
+def test_step8c1_legacy_nonlist_json_confidentiality_fail_closed_and_validation_sanitization(c_env, monkeypatch):
+    monkeypatch.setenv("ASSESSMENT_CODING_ENABLED", "true")
     import asyncio
     from fastapi import FastAPI
     from fastapi.exceptions import RequestValidationError
@@ -501,9 +502,26 @@ def test_step8c1_legacy_nonlist_json_confidentiality_fail_closed_and_validation_
     )
     e_db.add(q_zero)
     e_db.commit()
+    # When only legacy/empty-test-case questions exist, GET /coding-exam/question fails closed (503)
+    with patch("app.routes.coding_exam.func.rand", return_value=CodingQuestion.id.asc()):
+        assert tc.get("/coding-exam/question", headers=app_hdr).status_code == 503
+
+    # With a usable question present, applicant-safe GET omits hidden_test_cases, language, created_at
+    q_usable = CodingQuestion(
+        title="Usable Empty IO",
+        description="Has valid empty-string hidden test case",
+        difficulty="easy",
+        language="python",
+        allowed_languages=["python"],
+        hidden_test_cases=[{"input": "", "expected_output": ""}],
+        time_limit=1.0,
+    )
+    e_db.add(q_usable)
+    e_db.commit()
     with patch("app.routes.coding_exam.func.rand", return_value=CodingQuestion.id.asc()):
         r_pub = tc.get("/coding-exam/question", headers=app_hdr)
     assert r_pub.status_code == 200
+    assert r_pub.json()["id"] == q_usable.id
     pub_keys = set(r_pub.json().keys())
     assert "hidden_test_cases" not in pub_keys
     assert "language" not in pub_keys
@@ -517,7 +535,7 @@ def test_step8c1_legacy_nonlist_json_confidentiality_fail_closed_and_validation_
     assert judge0_service.validate_usable_test_cases([{"input": "", "expected_output": ""}]) is True
     zero_eval = asyncio.run(judge0_service.submit_code_judge0("print(1)", "python", [], 1.0))
     assert zero_eval["status"] == "error"
-    assert zero_eval["score_percentage"] == 0.0
+    assert zero_eval["score_percentage"] is None
 
     r_sub_leg = tc.post(
         "/coding-exam/submit",
@@ -540,12 +558,13 @@ def test_step8c1_legacy_nonlist_json_confidentiality_fail_closed_and_validation_
     h_db.add(es)
     h_db.commit()
 
+    # On exam submit, q_zero is not the deterministically assigned usable question (q_usable) -> 400, zero writes
     r_sub_int = tc.post(
         "/exam/submit-code",
         json={"exam_id": es.exam_id, "question_id": q_zero.id, "code": "print(1)", "language": "python"},
         headers=app_hdr,
     )
-    assert r_sub_int.status_code == 503
+    assert r_sub_int.status_code == 400
     assert h_db.query(CodingSubmission).count() == 0
 
     # 4. Confidential validation error sanitizer strips sentinel values & preserves loc/safe hints

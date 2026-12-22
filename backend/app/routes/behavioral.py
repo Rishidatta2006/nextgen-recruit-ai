@@ -21,6 +21,7 @@ from sqlalchemy.orm import Session
 
 from app.database import get_db
 from app.models.user import User
+from app.config.assessment_config import require_legacy_monitoring_disabled
 from app.utils.dependencies import (
     require_role,
     verify_applicant_owns_exam,
@@ -91,12 +92,8 @@ async def ingest_events(
     # Always bind persisted user_id to the authenticated caller
     batch.user_id = current_user.user_id
 
-    try:
-        result = await process_event_batch(batch, db)
-        return BatchIngestResponse(**result)
-    except Exception as exc:
-        logger.error(f"[BEHAVIORAL] Batch processing failed: {exc}", exc_info=True)
-        raise HTTPException(status_code=500, detail="Failed to process behavioral events")
+    # Legacy behavioral ingestion remains unconditionally disabled (no activation switch)
+    require_legacy_monitoring_disabled("Behavioral event ingestion")
 
 
 # ── 2. Explicit Process / Recompute ───────────────────────────────────────────
@@ -113,14 +110,7 @@ def process_metrics(
     """
     verify_recruiter_or_admin_exam_access(body.exam_id, current_user, db)
 
-    metrics = compute_metrics(body.exam_id, db, user_id=body.user_id)
-    return ProcessResponse(
-        exam_id=metrics.exam_id,
-        cheating_score=metrics.cheating_score,
-        risk_level=metrics.risk_level,
-        flags=metrics.flags or [],
-        recomputed_at=datetime.utcnow().isoformat(),
-    )
+    require_legacy_monitoring_disabled("Behavioral risk processing")
 
 
 # ── 3. Full Metrics (detailed breakdown) ──────────────────────────────────────
@@ -134,34 +124,7 @@ def get_detailed_metrics(
     """Returns full behavioral metrics for an exam. Owning recruiter or superadmin only."""
     verify_recruiter_or_admin_exam_access(exam_id, current_user, db)
 
-    metrics = compute_metrics(exam_id, db)
-    if not metrics:
-        raise HTTPException(status_code=404, detail="No behavioral data found for this exam")
-
-    active = metrics.total_active_seconds or 1.0
-    return BehavioralMetricsResponse(
-        exam_id=metrics.exam_id,
-        user_id=metrics.user_id,
-        total_keystrokes=metrics.total_keystrokes,
-        paste_count=metrics.paste_count,
-        large_insert_count=metrics.large_insert_count,
-        tab_switch_count=metrics.tab_switch_count,
-        window_blur_count=metrics.window_blur_count,
-        idle_events_count=metrics.idle_events_count,
-        avg_typing_speed_wpm=metrics.avg_typing_speed_wpm,
-        total_active_seconds=metrics.total_active_seconds,
-        idle_seconds=metrics.idle_seconds,
-        idle_ratio=metrics.idle_seconds / active,
-        editing_ratio=metrics.editing_ratio,
-        paste_score=metrics.paste_score,
-        idle_score=metrics.idle_score,
-        insertion_score=metrics.insertion_score,
-        speed_anomaly_score=metrics.speed_anomaly_score,
-        cheating_score=metrics.cheating_score,
-        risk_level=metrics.risk_level,
-        flags=metrics.flags or [],
-        computed_at=str(metrics.computed_at),
-    )
+    require_legacy_monitoring_disabled("Behavioral metrics")
 
 
 # ── 4. Score by exam_id (quick lookup) ────────────────────────────────────────
@@ -175,21 +138,7 @@ def get_score_by_exam(
     """Lightweight cheating score for a given exam. Owning recruiter or superadmin only."""
     verify_recruiter_or_admin_exam_access(exam_id, current_user, db)
 
-    metrics = db.query(ExamBehavioralMetrics).filter(
-        ExamBehavioralMetrics.exam_id == exam_id
-    ).first()
-    if not metrics:
-        raise HTTPException(status_code=404, detail="No behavioral data found")
-
-    return CheatScoreResponse(
-        exam_id=metrics.exam_id,
-        user_id=metrics.user_id,
-        cheating_score=metrics.cheating_score,
-        risk_level=metrics.risk_level,
-        flags=metrics.flags or [],
-        paste_count=metrics.paste_count,
-        tab_switches=metrics.tab_switch_count,
-    )
+    require_legacy_monitoring_disabled("Behavioral risk scores")
 
 
 # ── 5. Score by user_id + exam_id (user-scoped) ───────────────────────────────
@@ -208,23 +157,7 @@ def get_score_by_user_exam(
     """
     verify_recruiter_or_admin_exam_access(exam_id, current_user, db)
 
-    metrics = db.query(ExamBehavioralMetrics).filter(
-        ExamBehavioralMetrics.exam_id == exam_id,
-        ExamBehavioralMetrics.user_id == user_id,
-    ).first()
-
-    if not metrics:
-        raise HTTPException(status_code=404, detail="No behavioral data found for this user/exam")
-
-    return CheatScoreResponse(
-        exam_id=metrics.exam_id,
-        user_id=metrics.user_id,
-        cheating_score=metrics.cheating_score,
-        risk_level=metrics.risk_level,
-        flags=metrics.flags or [],
-        paste_count=metrics.paste_count,
-        tab_switches=metrics.tab_switch_count,
-    )
+    require_legacy_monitoring_disabled("Behavioral risk scores")
 
 
 # ── 6. WebSocket — Real-Time Recruiter Alerts ──────────────────────────────────
@@ -311,11 +244,6 @@ async def websocket_behavioral_alerts(
         await websocket.close(code=4001, reason="Invalid token")
         return
 
-    await ws_manager.connect(websocket, exam_id)
-    try:
-        await websocket.send_text('{"type":"connected","message":"Monitoring active"}')
-        while True:
-            _ = await websocket.receive_text()
-    except WebSocketDisconnect:
-        ws_manager.disconnect(websocket, exam_id)
-        logger.info("[WS] Client disconnected from exam_id=%d", exam_id)
+    # Legacy monitoring WebSocket remains unconditionally disabled (no activation switch)
+    await websocket.close(code=4403, reason="Automated monitoring is disabled")
+    return

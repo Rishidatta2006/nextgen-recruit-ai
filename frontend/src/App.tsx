@@ -14,7 +14,6 @@ const Home = lazy(() => import('./pages/Home'));
 const Login = lazy(() => import('./pages/Login'));
 const Register = lazy(() => import('./pages/Register'));
 const ForgotPassword = lazy(() => import('./pages/ForgotPassword'));
-const ProtectedNotice = lazy(() => import('./pages/ProtectedNotice'));
 const LiveApplicantLayout = lazy(() =>
   import('./components/applicant/ApplicantLayout').then((m) => ({
     default: m.LiveApplicantLayout,
@@ -46,6 +45,16 @@ const LiveApplicantInterviews = lazy(() =>
   }))
 );
 const RejectionFeedback = lazy(() => import('./pages/applicant/RejectionFeedback'));
+const LiveIntegratedAssessment = lazy(() =>
+  import('./pages/applicant/IntegratedAssessment').then((m) => ({
+    default: m.LiveIntegratedAssessment,
+  }))
+);
+const LiveAiInterview = lazy(() =>
+  import('./pages/applicant/AiInterview').then((m) => ({
+    default: m.LiveAiInterview,
+  }))
+);
 const LiveRecruiterLayout = lazy(() =>
   import('./components/recruiter/RecruiterLayout').then((m) => ({
     default: m.LiveRecruiterLayout,
@@ -357,16 +366,14 @@ function ScrollAndRoutes() {
           }
         />
 
-        {/* Preserved dynamic assessment routes (protected — Step 9) */}
+        {/* Dynamic assessment routes (protected, live backend — default-disabled server-side) */}
         <Route
           path="/applicant/ai-interview/:applicationId"
           element={
             <ProtectedRoute allowedRoles={['applicant']}>
-              <ProtectedNotice
-                area="AI Interview"
-                stageLabel="Step 9 — Assessments and AI interviews"
-                description="This route is preserved and protected. AI interview workflows will be connected after the dedicated assessment, privacy, consent, and accessibility review."
-              />
+              <LiveApplicantLayout>
+                <LiveAiInterview />
+              </LiveApplicantLayout>
             </ProtectedRoute>
           }
         />
@@ -374,11 +381,9 @@ function ScrollAndRoutes() {
           path="/applicant/exam/:applicationId"
           element={
             <ProtectedRoute allowedRoles={['applicant']}>
-              <ProtectedNotice
-                area="Integrated Assessment"
-                stageLabel="Step 9 — Assessments and AI interviews"
-                description="This route is preserved and protected. Exam and coding assessment workflows will be enabled during the dedicated assessment stage."
-              />
+              <LiveApplicantLayout>
+                <LiveIntegratedAssessment />
+              </LiveApplicantLayout>
             </ProtectedRoute>
           }
         />
