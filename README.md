@@ -1,423 +1,200 @@
 <div align="center">
 
-# 🚀 NextGenRecruit
+# NEXTGEN-RECRUIT
 
-### AI-Powered Enterprise Hiring Platform
+### Full-Stack Recruitment Management & Assessment Platform
 
-[![CI — NextGenRecruit](https://img.shields.io/badge/CI-passing-brightgreen?style=flat-square&logo=github-actions)](/.github/workflows/ci.yml)
-[![Python 3.11](https://img.shields.io/badge/Python-3.11-3776AB?style=flat-square&logo=python&logoColor=white)](https://python.org)
-[![React 19](https://img.shields.io/badge/React-19-61DAFB?style=flat-square&logo=react&logoColor=white)](https://react.dev)
-[![FastAPI](https://img.shields.io/badge/FastAPI-0.100+-009688?style=flat-square&logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com)
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow?style=flat-square)](LICENSE)
-[![Docker](https://img.shields.io/badge/Docker-Ready-2496ED?style=flat-square&logo=docker&logoColor=white)](docker-compose.yml)
+[![CI Verification](https://img.shields.io/github/actions/workflow/status/Rishidatta2006/nextgen-recruit-ai/ci.yml?branch=frontend-integration&label=CI&style=flat-square)](https://github.com/Rishidatta2006/nextgen-recruit-ai/actions/workflows/ci.yml)
+[![Python 3.12](https://img.shields.io/badge/Python-3.12-3776AB?style=flat-square&logo=python&logoColor=white)](https://www.python.org/)
+[![FastAPI 0.115](https://img.shields.io/badge/FastAPI-0.115-009688?style=flat-square&logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com/)
+[![React 19](https://img.shields.io/badge/React-19-61DAFB?style=flat-square&logo=react&logoColor=black)](https://react.dev/)
+[![TypeScript 5.8](https://img.shields.io/badge/TypeScript-5.8-3178C6?style=flat-square&logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
+[![MySQL 8.0](https://img.shields.io/badge/MySQL-8.0-4479A1?style=flat-square&logo=mysql&logoColor=white)](https://www.mysql.com/)
 
-**A full-stack recruitment automation platform that replaces manual hiring with AI-driven adaptive interviews, behavioral proctoring, resume screening, and data-backed hiring decisions — all running locally without cloud AI dependencies.**
+**A role-based recruitment platform built with React, TypeScript, Tailwind CSS v4, FastAPI, and dual-schema MySQL 8.0 — engineered around strict human-in-the-loop hiring decisions, transaction-safe workflows, and fail-closed security guards.**
 
-[Features](#-features) · [Architecture](#-architecture) · [Quick Start](#-quick-start) · [Tech Stack](#-tech-stack) · [Screenshots](#-screenshots) · [API Documentation](#-api-documentation) · [Contributing](#contributing)
+[Overview](#-overview) · [Architecture](#-architecture) · [Workflows](#-role-workflows) · [Quick Start](#-local-setup) · [CI & Testing](#-testing--ci-status) · [Deployment](#-deployment) · [Limitations](#-honest-current-limitations)
 
 </div>
 
 ---
 
-## 📋 Problem Statement
+## 📋 Overview
 
-Modern recruitment is broken:
+**NEXTGEN-RECRUIT** separates recruitment administration, candidate pipelines, and optional assessment capabilities behind explicit authorization, concurrency, and privacy boundaries:
 
-- **Manual screening** of hundreds of resumes wastes HR hours on mismatched candidates
-- **Unstructured interviews** introduce bias and inconsistency across interviewers
-- **No integrity verification** — candidates can freely use AI tools during assessments
-- **Opaque rejections** leave candidates without actionable feedback for improvement
-- **Fragmented tooling** forces recruiters to juggle multiple platforms
-
-**NextGenRecruit** solves this with a single, integrated platform where AI handles screening, interviewing, proctoring, and evaluation — while humans make the final hiring decision backed by comprehensive data.
+- **22 Protected Routes (`20` live + `2` flag-gated assessment routes)** across Applicant, Recruiter, and Superadmin portals.
+- **Human-in-the-Loop Decisions:** Hiring, rejection, interview scheduling, and rescheduling are human-initiated under strict `first-writer-wins` row locking and audit logging.
+- **Concurrency & Mutation Safety:** Optimistic revision tokens (`rv1.` / `jv1.`) on admin approvals, serialized profile/application creation, and client-side uncertainty recovery that preserves locks until server state reconciles.
+- **Security & Privacy Controls:** JWT auth with DB-authoritative role checks, bounded thread-safe rate limiting with trusted-proxy verification, private PDF resume storage (`no-store`, `nosniff`), and minimized production `GET /ready` responses.
+- **Disabled Surveillance:** Legacy behavioral tracking, camera/microphone ingestion, proctoring logs, and automated hiring re-scoring are unconditionally disabled (`HTTP 503`).
 
 ---
 
-## ✨ Features
+## 🛠️ Technology Stack
 
-### 🤖 AI-Powered Adaptive Interviews
-- **20-question adaptive interview engine** powered by local LLMs (Ollama/Mistral)
-- Questions dynamically adjust difficulty based on candidate performance
-- Speech-to-text transcription via faster-whisper — no cloud APIs required
-- Animated AI avatar with text-to-speech for a natural interview experience
-
-### 📄 Intelligent Resume Screening (ATS)
-- Semantic resume matching using `sentence-transformers` embeddings
-- Automatic skill extraction and job-requirement gap analysis
-- Configurable matching thresholds and category weights
-
-### 🛡️ Behavioral Proctoring & Integrity Engine
-- Real-time face detection and presence tracking (face-api.js)
-- Tab switch, copy-paste, and keyboard shortcut monitoring
-- Multi-voice detection and background noise analysis
-- 3-tier warning system with automatic session termination
-
-### 🧠 Multi-Factor Decision Engine
-- Weighted scoring across 6 categories: Technical, Reasoning, Communication, Skill Validation, Consistency, Integrity
-- Trust Score computation with penalty-based behavioral deductions
-- Risk classification (LOW / MEDIUM / HIGH) with configurable thresholds
-- Hiring signals: Strong Hire → Hire with Review → Further Review → Do Not Hire
-
-### 📊 Recruiter Analytics Dashboard
-- Candidate performance rings, trust scores, and suspicion metrics
-- AI-generated narrative assessments with strengths/weaknesses
-- Sortable, filterable candidate lists with one-click Select/Reject
-- Real-time statistics bar with aggregate hiring analytics
-
-### 💌 Transparent Rejection Feedback
-- AI-generated, stage-specific feedback for rejected candidates
-- Identifies exact skill gaps with improvement roadmaps
-- Professional, empathetic communication — not generic rejection emails
-
-### 👨‍💻 Integrated Coding Assessment
-- In-browser code editor (Monaco) with multi-language support
-- Secure code execution via Judge0 sandbox
-- Automated test case validation and code analysis
-
-### 🔐 Enterprise Security
-- JWT authentication with RBAC (Admin, Recruiter, Applicant)
-- Rate limiting on authentication endpoints
-- Security headers (HSTS, X-Frame-Options, CSP)
-- Non-root Docker containers
-- Fail-fast secret validation — app refuses to start without proper keys
+| Layer | Technology | Purpose |
+| --- | --- | --- |
+| **Frontend** | React 19, TypeScript 5.8, Vite 6, Tailwind CSS v4 | Responsive SPA (light/dark themes, reduced-motion support) |
+| **Backend** | FastAPI 0.115, Python 3.12, SQLAlchemy 2.1, Pydantic v2 | REST API, RBAC, transaction locking, schema readiness |
+| **Database** | MySQL 8.0 (two logical schemas via PyMySQL) | `hiringdatabase` (18 tables) & `examdatabase` (2 tables) |
+| **Reverse Proxy** | Caddy 2 (`frontend/Caddyfile`) | Static SPA serving, `/api/*` proxy, CSP, 6 MB upload cap |
+| **Containers & CI** | Docker Compose (`docker-compose.prod.yml`), GitHub Actions | Reproducible builds, Compose & Caddy validation |
 
 ---
 
 ## 🏗️ Architecture
 
 ```mermaid
-graph TB
-    subgraph Client["Frontend (React 19 + Vite)"]
-        UI[Auth / Dashboard / Interview UI]
-        CM[Camera Monitor<br/>face-api.js]
-        AR[Audio Recorder<br/>MediaRecorder API]
-        BT[Behavioral Tracker<br/>Tab/Copy/Keyboard]
-    end
-
-    subgraph API["Backend (FastAPI)"]
-        AUTH[Auth & RBAC]
-        ATS[ATS Resume<br/>Screening]
-        EXAM[Exam & Coding<br/>Assessment]
-        AI_INT[AI Interview<br/>Engine]
-        DE[Decision<br/>Engine]
-        FEEDBACK[Rejection<br/>Feedback]
-    end
-
-    subgraph AI["Local AI Stack"]
-        OLLAMA[Ollama<br/>Mistral LLM]
-        WHISPER[faster-whisper<br/>Speech-to-Text]
-        EMBED[sentence-transformers<br/>Embeddings]
-    end
-
-    subgraph Data["Data Layer"]
-        MYSQL[(MySQL 8.0<br/>Hiring + Exam DBs)]
-        REDIS[(Redis 7<br/>Cache + Celery)]
-        JUDGE0[Judge0<br/>Code Sandbox]
-    end
-
-    UI --> AUTH
-    CM --> AI_INT
-    AR --> AI_INT
-    BT --> AI_INT
-    AUTH --> MYSQL
-    ATS --> EMBED
-    AI_INT --> OLLAMA
-    AI_INT --> WHISPER
-    EXAM --> JUDGE0
-    DE --> MYSQL
-    FEEDBACK --> OLLAMA
-    AI_INT --> REDIS
-```
-
-### Request Flow
-
-```
-Candidate Applies → ATS Resume Screen → Exam + Proctoring → AI Interview (20 Qs)
-    → Decision Engine (Trust + Performance) → Recruiter Dashboard → Select/Reject
-    → [If Rejected] AI Feedback Generation → Candidate Receives Improvement Roadmap
+flowchart LR
+    User["Browser (Applicant / Recruiter / Superadmin)"] -->|"HTTPS :443"| Caddy["Caddy 2 Reverse Proxy\n(SPA fallback, CSP, 6 MB cap)"]
+    Caddy -->|"Static dist/"| SPA["React 19 + TypeScript SPA"]
+    Caddy -->|"/api/* (stripped)"| API["FastAPI (Single-Worker Uvicorn)\nNon-root container"]
+    API -->|"DML-only (18 tables)"| HiringDB[("MySQL 8.0\nhiringdatabase")]
+    API -->|"DML-only (2 tables)"| ExamDB[("MySQL 8.0\nexamdatabase")]
+    API -->|"Private volume"| Storage[("Resume PDF Storage\n/app/storage/resumes")]
 ```
 
 ---
 
-## 🛠️ Tech Stack
+## 👥 Role Workflows
 
-| Layer | Technology | Purpose |
-|-------|-----------|---------|
-| **Frontend** | React 19, Vite 8, Tailwind CSS | SPA with dark enterprise UI |
-| **Backend** | FastAPI, Python 3.11, SQLAlchemy | REST API with async support |
-| **Database** | MySQL 8.0 (dual databases) | Relational data storage |
-| **Cache/Queue** | Redis 7, Celery | Task queue & behavioral event buffering |
-| **AI — LLM** | Ollama (Mistral) | Question generation, evaluation, feedback |
-| **AI — STT** | faster-whisper | Local speech-to-text transcription |
-| **AI — Embeddings** | sentence-transformers | Resume-job semantic matching |
-| **Code Execution** | Judge0 | Sandboxed multi-language code runner |
-| **Face Detection** | face-api.js, TensorFlow.js | Browser-side face presence tracking |
-| **Code Editor** | Monaco Editor | In-browser IDE for coding exams |
-| **Containerization** | Docker, Docker Compose | Multi-service orchestration |
-| **CI/CD** | GitHub Actions | Lint, security scan, test, build |
+### Applicant Portal (`/applicant/*`)
+- **Dashboard & Profile:** Live application metrics, profile management, and validated PDF resume upload/download.
+- **Jobs & Applications:** Browse approved, non-expired jobs, submit applications (optional resume supported), inspect stage-specific status, and view sanitized rejection feedback.
+- **Interviews & Flag-Gated Assessments:** View scheduled interviews; MCQ/coding (`IntegratedAssessment`) and text-only AI interviews (`AiInterview`) remain server-gated (`ASSESSMENT_*_ENABLED=false` by default).
 
----
+### Recruiter Portal (`/recruiter/*`)
+- **Company Profile & Job Management:** Create/update company profile, post jobs (`Pending` until admin approval), filter jobs, and close approved postings.
+- **Applicant Pipeline & Candidate Review:** Filter applicants (`qualified`, `shortlisted`, `interview`, `all_passed`, `all`), download resumes securely, review evidence, schedule/reschedule interviews, and record terminal human decisions.
 
-## 📸 Screenshots
-
-> **Note:** Add screenshots of your running application here. Recommended screenshots:
->
-> | Screen | Path |
-> |--------|------|
-> | Login Page | `docs/screenshots/login.png` |
-> | Applicant Dashboard | `docs/screenshots/applicant-dashboard.png` |
-> | AI Interview Session | `docs/screenshots/ai-interview.png` |
-> | Recruiter Performance Dashboard | `docs/screenshots/candidate-performance.png` |
-> | Admin Dashboard | `docs/screenshots/admin-dashboard.png` |
+### Superadmin Portal (`/admin/*`)
+- **Dashboard & Analytics:** Platform-wide user, job, application, and interview distributions with integrity reconciliation.
+- **Approvals & Directories:** Revision-protected (`rv1.` / `jv1.`) recruiter and job approvals, current recruiters directory, and read-only user directory.
+- **Question Banks & Accommodations:** Manage MCQ and coding question banks (answer-key and hidden test-case confidentiality preserved) and extend active exam deadlines with audit logging.
 
 ---
 
-## 🚀 Quick Start
+## 📁 Repository Structure
 
-### Prerequisites
-
-- **Python 3.11+**
-- **Node.js 20+** and npm
-- **MySQL 8.0**
-- **Redis** (optional — app degrades gracefully)
-- **Ollama** — [Download here](https://ollama.com/download)
-
-### Option 1: Docker Compose (Recommended)
-
-```bash
-# Clone the repository
-git clone https://github.com/YOUR_USERNAME/NextGenRecruit.git
-cd NextGenRecruit
-
-# Configure environment
-cp .env.example .env
-cp backend/.env.example backend/.env
-# Edit both .env files with your values
-
-# Start all services
-docker-compose up --build
-
-# Access the application
-# Frontend: http://localhost:5173
-# Backend:  http://localhost:8000
-# API Docs: http://localhost:8000/docs
-```
-
-### Option 2: Local Development
-
-#### 1. Clone & Configure
-
-```bash
-git clone https://github.com/YOUR_USERNAME/NextGenRecruit.git
-cd NextGenRecruit
-
-cp backend/.env.example backend/.env
-# Edit backend/.env — set SECRET_KEY, DATABASE_URL, etc.
-```
-
-#### 2. Database Setup
-
-```sql
--- In MySQL shell:
-CREATE DATABASE hiringdatabase;
-CREATE DATABASE examdatabase;
-CREATE USER 'nextgenrecruit'@'localhost' IDENTIFIED BY 'YourStrongPassword';
-GRANT ALL ON hiringdatabase.* TO 'nextgenrecruit'@'localhost';
-GRANT ALL ON examdatabase.* TO 'nextgenrecruit'@'localhost';
-FLUSH PRIVILEGES;
-```
-
-#### 3. Backend
-
-```bash
-cd backend
-python -m venv venv
-
-# Windows:
-venv\Scripts\activate
-# macOS/Linux:
-source venv/bin/activate
-
-pip install -r requirements.txt
-python start.py
-# Backend running at http://localhost:8000
-```
-
-#### 4. Frontend
-
-```bash
-cd frontend
-npm install
-npm run dev
-# Frontend running at http://localhost:5173
-```
-
-#### 5. Ollama (Required for AI Features)
-
-```bash
-ollama serve
-ollama pull mistral
-```
-
-#### 6. Seed Demo Data (Optional)
-
-```bash
-cd backend
-python -m app.scripts.seed_demo_data
-python -m app.scripts.seed_question_bank
-```
-
----
-
-## 🔐 Environment Variables
-
-### Backend (`backend/.env`)
-
-| Variable | Required | Default | Description |
-|----------|----------|---------|-------------|
-| `SECRET_KEY` | ✅ | — | JWT signing key (min 32 chars). Generate: `python -c "import secrets; print(secrets.token_urlsafe(64))"` |
-| `DATABASE_URL` | ✅ | — | Primary MySQL connection string |
-| `EXAM_DATABASE_URL` | ✅ | — | Exam MySQL connection string |
-| `ENVIRONMENT` | ❌ | `development` | Set to `production` to disable docs & enable HSTS |
-| `ALLOWED_ORIGINS` | ❌ | `localhost:5173,3000` | Comma-separated CORS origins |
-| `REDIS_URL` | ❌ | `redis://localhost:6379/0` | Redis connection string |
-| `OLLAMA_BASE_URL` | ❌ | `http://localhost:11434` | Ollama API endpoint |
-| `OLLAMA_MODEL` | ❌ | `mistral` | LLM model name |
-| `JUDGE0_BASE_URL` | ❌ | `http://localhost:2358` | Judge0 code execution endpoint |
-| `LOG_LEVEL` | ❌ | `INFO` | Logging verbosity |
-
-### Frontend (`frontend/.env.development`)
-
-| Variable | Default | Description |
-|----------|---------|-------------|
-| `VITE_API_BASE_URL` | `http://127.0.0.1:8000` | Backend API URL |
-
-See [backend/.env.example](backend/.env.example) for full documentation with SQL setup commands.
-
----
-
-## 📁 Project Structure
-
-```
-NextGenRecruit/
+```text
+nextgen-recruit-ai/
+├── .github/workflows/ci.yml               # Backend core, frontend, Compose & Caddy CI
+├── .env.example                           # Root Docker Compose environment template
+├── docker-compose.prod.yml                # Single-host production Compose (Caddy + FastAPI + MySQL)
+├── docker-compose.yml                     # Retired legacy dev Compose (kept for reference only)
 ├── backend/
 │   ├── app/
-│   │   ├── config/          # Configuration & AI prompt templates
-│   │   ├── ml/              # ML embedding utilities
-│   │   ├── models/          # SQLAlchemy ORM models (20 tables)
-│   │   ├── routes/          # FastAPI route handlers (16 modules)
-│   │   ├── schemas/         # Pydantic request/response schemas
-│   │   ├── scripts/         # Seed data & migration utilities
-│   │   ├── services/        # Business logic (decision engine, AI, ATS)
-│   │   ├── tasks/           # Celery async tasks
-│   │   ├── utils/           # Security, rate limiting, validation
-│   │   ├── database.py      # Primary DB connection
-│   │   ├── exam_database.py # Exam DB connection
-│   │   └── main.py          # FastAPI entry point
-│   ├── scripts/             # SQL index & seed scripts
-│   ├── tests/               # Test suite
-│   ├── Dockerfile           # Multi-stage production build
-│   ├── requirements.txt     # Python dependencies
-│   └── start.py             # Dev startup with validation
+│   │   ├── config/                        # Assessment flags, ATS & Redis config
+│   │   ├── models/                        # 20 SQLAlchemy tables (18 hiring + 2 exam)
+│   │   ├── routes/                        # FastAPI routers
+│   │   ├── schemas/                       # Pydantic v2 schemas
+│   │   ├── services/                      # ATS, assessment, interview & notification services
+│   │   ├── utils/                         # Auth, rate limiting, file validation, readiness
+│   │   └── main.py                        # FastAPI app, security headers, /health, /ready
+│   ├── scripts/
+│   │   ├── init_db.py                     # Explicit dev-only schema initializer (refuses prod)
+│   │   ├── provision_prod_schemas.sql     # Two-schema & DML-only MySQL account template
+│   │   ├── add_indexes.sql                # Optional performance indexes
+│   │   └── backup.sh                      # MySQL + storage backup script with SHA-256
+│   ├── tests/                             # Isolated pytest regression suites
+│   ├── Dockerfile                         # Python 3.12-slim single-worker Uvicorn image
+│   ├── requirements-core.txt              # Verified minimal core runtime dependencies
+│   └── requirements.txt                   # Full legacy/optional ML dependency list
 ├── frontend/
+│   ├── public/og-image.png                # Open Graph preview asset
 │   ├── src/
-│   │   ├── components/      # Reusable UI (15 components)
-│   │   ├── context/         # React context (auth state)
-│   │   ├── hooks/           # Custom hooks (behavioral tracker)
-│   │   ├── pages/           # Page components by role
-│   │   │   ├── admin/       # Platform administration
-│   │   │   ├── applicant/   # Job search & AI interview
-│   │   │   ├── auth/        # Login, register, forgot password
-│   │   │   └── recruiter/   # Dashboard & candidate evaluation
-│   │   └── services/        # API service layer
-│   ├── package.json
-│   └── vite.config.js
-├── docker-compose.yml        # Full-stack orchestration
-├── .github/workflows/ci.yml  # CI pipeline
-└── docs/                     # Architecture documentation
+│   │   ├── components/                    # PortalShell, NotificationBell, ParticleBackground, etc.
+│   │   ├── context/                       # AuthContext & theme/data state
+│   │   ├── lib/                           # Routing, formatting & uncertainty utilities
+│   │   ├── pages/                         # Applicant, Recruiter, Admin & Auth pages
+│   │   ├── services/                      # Typed Axios clients with runtime validation
+│   │   └── types/                         # TypeScript contracts & parsers
+│   ├── tests/                             # Node.js unit & guardrail test suites
+│   ├── Caddyfile                          # Same-origin SPA + /api reverse proxy config
+│   ├── Dockerfile                         # Node 20 -> Caddy 2 static production image
+│   └── .env.example                       # Public frontend env template (VITE_API_BASE_URL=/api)
+└── docs/                                  # Verification reports & production checklist
 ```
 
 ---
 
-## 🔒 Security Features
+## 🚀 Local Setup
 
-| Feature | Implementation |
-|---------|---------------|
-| **Authentication** | JWT with HS256, configurable expiry |
-| **Password Hashing** | PBKDF2-SHA256 via passlib |
-| **Secret Management** | Env-only — app crashes without valid keys |
-| **CORS** | Explicit origin whitelist (no wildcards) |
-| **Rate Limiting** | 10 login/min, 5 registrations/hour per IP |
-| **Security Headers** | X-Content-Type-Options, X-Frame-Options, Referrer-Policy, Permissions-Policy |
-| **HSTS** | Enabled in production mode |
-| **Docker** | Non-root user, multi-stage build |
-| **API Docs** | Disabled in production |
-| **CI Security** | Bandit SAST, Safety CVE check, hardcoded secret detection |
+### Prerequisites
+- **Python 3.12**
+- **Node.js 24+** (matching CI; native `.ts` test imports)
+- **MySQL 8.0**
 
----
+### 1. Provision Local Development Schemas
+Create `nextgen_hiring_dev` and `nextgen_exam_dev` (`utf8mb4_unicode_ci`) with a DML-only runtime user (`nextgen_dev_app@127.0.0.1`) and temporary initialization user, then configure `backend/.env` from `backend/.env.example`.
 
-## 🧪 API Documentation
+```powershell
+# Inspect schemas (read-only)
+backend\.venv\Scripts\python.exe backend\scripts\init_db.py --dry-run
 
-When running in development mode, interactive API documentation is available at:
+# Initialize empty development databases (refuses ENVIRONMENT=production)
+backend\.venv\Scripts\python.exe backend\scripts\init_db.py --apply
+```
 
-- **Swagger UI:** [http://localhost:8000/docs](http://localhost:8000/docs)
-- **ReDoc:** [http://localhost:8000/redoc](http://localhost:8000/redoc)
+### 2. Backend & Frontend Startup
+```powershell
+# Backend (from repo root)
+python -m venv backend\.venv
+backend\.venv\Scripts\pip install -r backend\requirements-core.txt
+backend\.venv\Scripts\python.exe -m uvicorn --app-dir backend app.main:app --host 127.0.0.1 --port 8000
 
-### Key Endpoints
+# Frontend (in a second terminal)
+cd frontend
+npm ci
+npm run dev
+```
 
-| Method | Endpoint | Description |
-|--------|----------|-------------|
-| POST | `/auth/register` | Register new user |
-| POST | `/auth/login` | Authenticate & get JWT |
-| GET | `/auth/me` | Get current user profile |
-| POST | `/ai-interview/start` | Start AI interview session |
-| POST | `/ai-interview/{id}/submit-answer` | Submit answer with audio |
-| GET | `/ai-interview/{id}/summary` | Get full assessment summary |
-| GET | `/recruiter/candidates` | List candidates with scores |
-| POST | `/recruiter/decision` | Submit hiring decision |
+Frontend runs at `http://127.0.0.1:5173` and proxies `/api/*` to `http://127.0.0.1:8000`.
 
----
-
-## 🗺️ Roadmap
-
-- [ ] **Expanded Test Suite** — Unit and integration tests with >80% coverage
-- [ ] **Multi-language Interview Support** — Extend Whisper to support non-English interviews
-- [ ] **Video Recording** — Record interview sessions for recruiter playback
-- [ ] **Email Notifications** — Automated status update emails via SMTP
-- [ ] **API Versioning** — `/api/v1/` prefix for backward compatibility
-- [ ] **TypeScript Migration** — Gradual frontend migration for type safety
-- [ ] **Kubernetes Deployment** — Helm charts for production orchestration
-- [ ] **Analytics Export** — PDF report generation for hiring decisions
-- [ ] **SSO Integration** — OAuth2 with Google/Microsoft for enterprise SSO
+### Synthetic Demo Accounts (Local / Demo Only)
+- Never commit real credentials or PII. For portfolio demonstrations, register disposable synthetic accounts through `/register` (for `applicant` and `recruiter` roles) or insert synthetic accounts in your local/staging database.
+- Elevated `superadmin` accounts cannot be self-registered publicly and must be provisioned explicitly by the operator in the target database.
 
 ---
 
-## 🤝 Contributing
+## 🔐 Environment Configuration (No Secrets)
 
-Contributions are welcome! Please see [CONTRIBUTING.md](CONTRIBUTING.md) for guidelines.
+Templates are provided in [.env.example](.env.example), [backend/.env.example](backend/.env.example), and [frontend/.env.example](frontend/.env.example):
 
----
-
-## 📄 License
-
-This project is licensed under the **MIT License** — see the [LICENSE](LICENSE) file for details.
-
----
-
-## 👤 Author
-
-**Your Name**
-
-- GitHub: [@your-username](https://github.com/your-username)
-- LinkedIn: [your-profile](https://linkedin.com/in/your-profile)
-- Portfolio: [your-portfolio.com](https://your-portfolio.com)
-
-> *Built as a capstone project demonstrating full-stack development, AI/ML integration, security engineering, and DevOps practices.*
+| Variable | Scope | Purpose |
+| --- | --- | --- |
+| `ENVIRONMENT` | Backend | `development` or `production` (disables `/docs`, enables HSTS, minimizes `/ready`) |
+| `SECRET_KEY` | Backend | Strong random JWT signing key (min 32 chars) |
+| `DATABASE_URL` / `EXAM_DATABASE_URL` | Backend | Dual-schema MySQL 8 connection strings (DML-only account) |
+| `ALLOWED_ORIGINS` | Backend | Explicit comma-separated frontend origins (never `*`) |
+| `TRUST_PROXY_HEADERS` / `TRUSTED_PROXY_IPS` | Backend | Exact reverse-proxy IP allowlist for `X-Forwarded-For` |
+| `ASSESSMENT_*_ENABLED` | Backend | Fail-closed flags (`false` by default) |
+| `SITE_ADDRESS` | Caddy | Domain for automatic HTTPS (or `:80` for local container test) |
+| `VITE_API_BASE_URL` | Frontend | `/api` for same-origin proxy (or explicit backend HTTPS URL) |
 
 ---
 
-<div align="center">
+## 🧪 Testing & CI Status
 
-**⭐ If you found this project useful, please consider giving it a star!**
+All three jobs in [ci.yml](.github/workflows/ci.yml) pass on `frontend-integration`:
+- **Backend Core Regression Suite:** `129 passed` in isolated SQLite regression suites (`backend/tests/test_ats_logic.py` is explicitly excluded because optional ATS ML packages are omitted from `requirements-core.txt`).
+- **Frontend Suite:** `126 passed` (`node --test tests/*.test.mjs`), `npm run typecheck` (`0` errors), `npm run lint` (`0` errors/warnings), and `npm run build`.
+- **Containers:** `docker compose -f docker-compose.prod.yml config -q`, both Docker image builds, and `caddy validate`.
 
-</div>
+---
+
+## 🚢 Deployment
+
+See [docs/production-deployment-checklist.md](docs/production-deployment-checklist.md) and [docs/stage-12-preparation.md](docs/stage-12-preparation.md) for full operator instructions:
+- **Single-Host Docker Compose (`docker-compose.prod.yml`):** Serves the compiled Vite SPA and `/api/*` proxy through Caddy 2 on ports `80`/`443`, keeping MySQL 8 and FastAPI private on an internal bridge network.
+- **Vercel Frontend Option:** The `frontend/` Vite React app can be deployed to Vercel (with an SPA rewrite to `/index.html` and `/api/:path*` rewrite or `VITE_API_BASE_URL` pointing to a separately hosted HTTPS FastAPI + MySQL 8 + persistent volume backend).
+
+---
+
+## ⚠️ Honest Current Limitations
+
+- **Demonstration-only core container for ATS:** `backend/requirements-core.txt` omits optional ML dependencies (`torch`, `sentence-transformers`, `numpy`, `scikit-learn`, `pdfplumber`). Without them, new applications remain in `Pending` (`eligibility_status=0`), limiting ATS-dependent recruiter workflows until the ATS ML worker/stack is separately resolved.
+- **Disabled Assessments:** `ASSESSMENT_MCQ_ENABLED`, `ASSESSMENT_CODING_ENABLED`, and `ASSESSMENT_AI_INTERVIEW_ENABLED` remain `false` pending live Judge0, Ollama, and privacy/consent verification.
+- **Deferred Features:** Self-service password reset (`ForgotPassword.tsx` displays an operator notice), job-closure `AuditLog` entries, HttpOnly cookie auth, and distributed Redis-backed rate limiting for multi-worker deployments.
+- **Licensing:** No `LICENSE` file is currently included in this repository.
