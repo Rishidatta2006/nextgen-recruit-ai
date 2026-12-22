@@ -326,7 +326,7 @@ export function LiveRecruiterManageJobs() {
       {/* Populated Table (Desktop) + Stacked Cards (Mobile) */}
       {!error && filteredJobs.length > 0 && (
         <div className="bg-surface/95 border border-border rounded-xl overflow-hidden">
-          <div className="hidden md:block overflow-x-auto">
+          <div className="hidden lg:block overflow-x-auto">
             <table className="w-full text-left border-collapse">
               <thead>
                 <tr className="border-b border-border bg-surface-subtle/60 text-xs font-medium text-text-muted">
@@ -393,7 +393,7 @@ export function LiveRecruiterManageJobs() {
             </table>
           </div>
 
-          <ul className="md:hidden divide-y divide-border text-sm">
+          <ul className="lg:hidden divide-y divide-border text-sm">
             {filteredJobs.map((job) => {
               const statusDisplay = getJobStatusDisplay(job.status);
               const deadlinePassed = isApprovedJobDeadlinePassed(job);

@@ -9,7 +9,7 @@ import { useAuth } from '../../context/authContextValue';
 import {
   fetchApplicantApplications,
   fetchApplicantDashboard,
-  fetchApplicantInterviews,
+  fetchApplicantInterviewsWithMeta,
   fetchApplicantProfile,
   fetchApprovedJobs,
 } from '../../services/applicantService';
@@ -52,6 +52,7 @@ export function LiveApplicantDashboard() {
   const [applications, setApplications] = useState<ApplicantApplicationRecord[] | null>(null);
   const [appsError, setAppsError] = useState<string | null>(null);
   const [interviews, setInterviews] = useState<ApplicantInterviewRecord[] | null>(null);
+  const [interviewTimezone, setInterviewTimezone] = useState<string | null>(null);
   const [interviewsError, setInterviewsError] = useState<string | null>(null);
   const [jobs, setJobs] = useState<ApprovedJobRecord[] | null>(null);
   const [jobsError, setJobsError] = useState<string | null>(null);
@@ -71,7 +72,7 @@ export function LiveApplicantDashboard() {
       fetchApplicantDashboard(signal),
       fetchApplicantProfile(signal),
       fetchApplicantApplications(signal),
-      fetchApplicantInterviews(signal),
+      fetchApplicantInterviewsWithMeta(signal),
       fetchApprovedJobs(signal),
     ]);
 
@@ -99,9 +100,11 @@ export function LiveApplicantDashboard() {
     }
 
     if (ivRes.status === 'fulfilled') {
-      setInterviews(ivRes.value);
+      setInterviews(ivRes.value.interviews);
+      setInterviewTimezone(ivRes.value.interviewTimezone);
     } else {
       setInterviews(null);
+      setInterviewTimezone(null);
       setInterviewsError(normalizeApiError(ivRes.reason).message);
     }
 
@@ -376,7 +379,9 @@ export function LiveApplicantDashboard() {
                       <span>{formatNaiveDateTime(nextInterview.scheduled_time)}</span>
                     </div>
                     <p className="text-[11px] text-text-muted">
-                      Timezone not specified by server.
+                      {interviewTimezone
+                        ? `Server database timezone: ${interviewTimezone}.`
+                        : 'Timezone not specified by server.'}
                     </p>
                   </div>
                 </div>

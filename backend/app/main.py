@@ -25,6 +25,8 @@ logger = logging.getLogger(__name__)
 logger.info("NextGenRecruit backend starting — logging level: INFO")
 
 from fastapi import FastAPI, Request
+from fastapi.exception_handlers import request_validation_exception_handler
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.openapi.utils import get_openapi
 from fastapi.responses import JSONResponse
@@ -33,6 +35,10 @@ from starlette.middleware.base import BaseHTTPMiddleware
 from app.database import engine, get_db, SessionLocal
 from app.exam_database import exam_engine
 from app.utils.db_readiness import register_all_models, validate_startup_schemas
+from app.utils.validation_errors import (
+    is_confidential_question_admin_path,
+    sanitize_question_admin_validation_errors,
+)
 
 # Register all authoritative ORM models without executing DDL
 register_all_models()
@@ -114,6 +120,24 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
         return response
 
 app.add_middleware(SecurityHeadersMiddleware)
+
+
+@app.exception_handler(RequestValidationError)
+async def scoped_question_admin_validation_handler(
+    request: Request,
+    exc: RequestValidationError,
+):
+    """
+    Strip confidential submitted values (`input`, `ctx`, `url`, dynamic `msg`)
+    strictly on MCQ and coding-question administration endpoints while
+    delegating all other routes to FastAPI's default validation handler.
+    """
+    if is_confidential_question_admin_path(request.url.path):
+        return JSONResponse(
+            status_code=422,
+            content={"detail": sanitize_question_admin_validation_errors(exc.errors())},
+        )
+    return await request_validation_exception_handler(request, exc)
 
 # ── CORS Middleware (SEC-05 fix) ──────────────────────────────────────────────
 app.add_middleware(

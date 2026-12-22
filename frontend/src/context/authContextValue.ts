@@ -10,6 +10,8 @@ import type {
 export interface AuthContextValue {
   user: AuthUser | null;
   token: string | null;
+  /** Opaque monotonic in-memory session generation (never derived from JWT contents). */
+  sessionId: number;
   status: AuthStatus;
   loading: boolean;
   previewInitSkipped: boolean;

@@ -79,6 +79,26 @@ describe('types/applicant runtime validation', () => {
       ],
     });
     assert.equal(jobs?.length, 1);
+    const nullableExpJobs = parseApprovedJobsResponse({
+      success: true,
+      data: [
+        {
+          job_id: 2,
+          title: 'Legacy Role',
+          company: 'Acme',
+          description: 'Build systems',
+          required_skills: 'SQL',
+          required_skill_level: null,
+          experience_required: null,
+          salary: null,
+          location: null,
+          job_type: null,
+          last_date: null,
+          created_at: null,
+        },
+      ],
+    });
+    assert.equal(nullableExpJobs?.[0].experience_required, null);
     assert.equal(parseApprovedJobsResponse({ success: true, data: [{ job_id: 'bad' }] }), null);
 
     const apps = parseApplicantApplicationsResponse({

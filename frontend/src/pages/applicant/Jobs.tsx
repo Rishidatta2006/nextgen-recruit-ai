@@ -414,7 +414,7 @@ export function LiveApplicantJobs() {
                       {job.location && <span>{job.location}</span>}
                       {job.job_type && <span>{job.job_type}</span>}
                       {job.required_skill_level && <span>{job.required_skill_level}</span>}
-                      <span>{job.experience_required}</span>
+                      {job.experience_required && <span>{job.experience_required}</span>}
                     </div>
                   </div>
                   <div className="space-y-1">

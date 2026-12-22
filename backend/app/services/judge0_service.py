@@ -169,6 +169,24 @@ async def _run_single_test(
         }
 
 
+def validate_usable_test_cases(test_cases: Any) -> bool:
+    """
+    Return True only when test_cases is a non-empty list of dicts each holding
+    string 'input' and 'expected_output' keys. Prevents empty/malformed test
+    cases from silently auto-passing.
+    """
+    if not isinstance(test_cases, list) or len(test_cases) == 0:
+        return False
+    for tc in test_cases:
+        if (
+            not isinstance(tc, dict)
+            or not isinstance(tc.get("input"), str)
+            or not isinstance(tc.get("expected_output"), str)
+        ):
+            return False
+    return True
+
+
 async def submit_code_judge0(
     code: str,
     language: str,
@@ -183,6 +201,18 @@ async def submit_code_judge0(
 
     Returns total passed tests, per-test results, total time, max memory, and overall status.
     """
+    if not validate_usable_test_cases(test_cases):
+        return {
+            "error": "No usable hidden test cases configured.",
+            "status": "error",
+            "passed_tests": 0,
+            "total_tests": 0,
+            "score_percentage": 0.0,
+            "total_time": 0.0,
+            "max_memory": 0.0,
+            "results": [],
+        }
+
     lang_id = LANGUAGE_MAP.get(language.lower())
     if not lang_id:
         return {

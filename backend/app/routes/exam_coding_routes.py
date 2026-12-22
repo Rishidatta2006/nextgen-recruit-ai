@@ -34,7 +34,7 @@ from app.schemas.coding_schema import (
 from app.utils.security import get_current_user
 from app.utils.dependencies import verify_applicant_owns_exam
 from app.utils.rate_limit import rate_limit_check
-from app.services.judge0_service import run_code_judge0, submit_code_judge0
+from app.services.judge0_service import run_code_judge0, submit_code_judge0, validate_usable_test_cases
 from app.services.behavioral_service import compute_metrics
 from app.services.code_analysis_service import analyze_code_structure
 from app.services.ai_review_service import get_ai_code_review
@@ -238,26 +238,22 @@ async def submit_exam_code(
     if not question:
         raise HTTPException(status_code=404, detail="Coding question not found.")
 
-    test_cases = question.hidden_test_cases or []
+    test_cases = question.hidden_test_cases
 
-    if not test_cases:
-        # No hidden tests — treat as auto-pass
-        eval_result = {
-            "passed_tests": 1,
-            "total_tests": 1,
-            "score_percentage": 100.0,
-            "total_time": 0.0,
-            "max_memory": 0.0,
-            "results": [],
-            "status": "passed",
-        }
-    else:
-        eval_result = await submit_code_judge0(
-            code=payload.code,
-            language=payload.language,
-            test_cases=test_cases,
-            time_limit=question.time_limit or 2.0,
+    if not validate_usable_test_cases(test_cases):
+        # Fail closed — never assign a passing/failing score or persist a submission
+        # when usable hidden test cases are unavailable.
+        raise HTTPException(
+            status_code=503,
+            detail="This coding question has no usable hidden test cases configured for evaluation.",
         )
+
+    eval_result = await submit_code_judge0(
+        code=payload.code,
+        language=payload.language,
+        test_cases=test_cases,
+        time_limit=question.time_limit or 2.0,
+    )
 
     # Apply behavioral penalty
     metrics = compute_metrics(payload.exam_id, db)

@@ -41,7 +41,7 @@ const PreviewRecruiterBundle =
           import('../../pages/recruiter/PostJob'),
           import('../../pages/recruiter/ManageJobs'),
           import('../../pages/recruiter/Applicants'),
-          import('../../pages/recruiter/CandidatePerformance'),
+          import('../../pages/recruiter/CandidatePerformancePreview'),
         ]);
         return {
           default: function PreviewRecruiterShell({

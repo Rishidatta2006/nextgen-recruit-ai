@@ -14,6 +14,7 @@ import {
 } from '../src/lib/authRouting.ts';
 import { normalizeApiError } from '../src/services/apiErrors.ts';
 import { isTargetForConfiguredApi } from '../src/services/api.ts';
+import { SessionIdentityTracker } from '../src/lib/sessionIdentity.ts';
 
 function makeAxiosError(status, data, headers = {}, code, message = 'Request failed') {
   return new AxiosError(message, code, {}, {}, {
@@ -265,5 +266,51 @@ describe('services/api credential boundaries', () => {
     assert.equal(isTargetForConfiguredApi('https://api.nextgen-recruit.example/v1-other/x', prodApi, origin), false);
     assert.equal(isTargetForConfiguredApi('https://api.nextgen-recruit.example/health', prodApi, origin), false);
     assert.equal(isTargetForConfiguredApi('https://other.example/v1/auth/me', prodApi, origin), false);
+  });
+});
+
+describe('lib/sessionIdentity authenticated session stability', () => {
+  it('keeps sessionId stable across routine /auth/me revalidation and outage recovery for the same session', () => {
+    const tracker = new SessionIdentityTracker();
+    assert.equal(tracker.getCurrentSessionId(), 0);
+
+    // Initial hydration advances from 0 -> 1.
+    const s1 = tracker.resolveVerifiedSession(42, 'tok-a');
+    assert.equal(s1, 1);
+
+    // Tab-visibility / expiry-hint revalidation of exact same (userId, token) keeps s1.
+    assert.equal(tracker.resolveVerifiedSession(42, 'tok-a'), s1);
+
+    // Temporary backend outage preserves identity; recovery of same session keeps s1.
+    assert.equal(tracker.markUnavailable(), s1);
+    assert.equal(tracker.resolveVerifiedSession(42, 'tok-a'), s1);
+  });
+
+  it('advances sessionId on explicit login, account switch, token replacement, and invalidation', () => {
+    const tracker = new SessionIdentityTracker();
+    const s1 = tracker.startNewSession(10, 'tok-1');
+    assert.equal(s1, 1);
+
+    // Same-account explicit re-login starts a fresh session.
+    const s2 = tracker.startNewSession(10, 'tok-1');
+    assert.ok(s2 > s1);
+
+    // Token replacement for same user advances sessionId.
+    const s3 = tracker.resolveVerifiedSession(10, 'tok-2');
+    assert.ok(s3 > s2);
+
+    // Outage followed by different user advances sessionId.
+    assert.equal(tracker.markUnavailable(), s3);
+    const s4 = tracker.resolveVerifiedSession(11, 'tok-2');
+    assert.ok(s4 > s3);
+
+    // Sign-out / 401 / 403 invalidation advances sessionId and clears identity.
+    const s5 = tracker.invalidateSession();
+    assert.ok(s5 > s4);
+    assert.deepEqual(tracker.getSnapshot(), { sessionId: s5, userId: null });
+
+    // Re-verifying previous token after invalidation creates a new session.
+    const s6 = tracker.resolveVerifiedSession(11, 'tok-2');
+    assert.ok(s6 > s5);
   });
 });

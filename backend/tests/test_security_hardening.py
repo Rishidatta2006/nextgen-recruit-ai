@@ -345,9 +345,12 @@ def test_coding_exam_hides_test_cases_and_execution_output(isolated_env):
 
     resp = c.get("/coding-exam/question", headers=hdr(u["applicant_a"]))
     assert resp.status_code == 200
-    assert resp.json()["hidden_test_cases"] == []
-    assert resp.json()["sample_input"] == "1 2"
-    assert resp.json()["sample_output"] == "3"
+    body = resp.json()
+    assert "hidden_test_cases" not in body
+    assert "language" not in body
+    assert "created_at" not in body
+    assert body["sample_input"] == "1 2"
+    assert body["sample_output"] == "3"
 
     mocked_eval = {
         "passed_tests": 0,

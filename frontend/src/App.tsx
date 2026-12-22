@@ -81,6 +81,51 @@ const LiveRecruiterCandidatePerformance = lazy(() =>
     default: m.LiveRecruiterCandidatePerformance,
   }))
 );
+const LiveAdminLayout = lazy(() =>
+  import('./components/admin/AdminLayout').then((m) => ({
+    default: m.LiveAdminLayout,
+  }))
+);
+const LiveAdminDashboard = lazy(() =>
+  import('./pages/admin/LiveDashboard').then((m) => ({
+    default: m.LiveAdminDashboard,
+  }))
+);
+const LiveAdminAnalytics = lazy(() =>
+  import('./pages/admin/LiveAnalytics').then((m) => ({
+    default: m.LiveAdminAnalytics,
+  }))
+);
+const LiveRecruiterApprovals = lazy(() =>
+  import('./pages/admin/LiveRecruiterApprovals').then((m) => ({
+    default: m.LiveRecruiterApprovals,
+  }))
+);
+const LiveCurrentRecruiters = lazy(() =>
+  import('./pages/admin/LiveCurrentRecruiters').then((m) => ({
+    default: m.LiveCurrentRecruiters,
+  }))
+);
+const LiveJobApprovals = lazy(() =>
+  import('./pages/admin/LiveJobApprovals').then((m) => ({
+    default: m.LiveJobApprovals,
+  }))
+);
+const LiveUsersManagement = lazy(() =>
+  import('./pages/admin/LiveUsersManagement').then((m) => ({
+    default: m.LiveUsersManagement,
+  }))
+);
+const LiveQuestionBank = lazy(() =>
+  import('./pages/admin/LiveQuestionBank').then((m) => ({
+    default: m.LiveQuestionBank,
+  }))
+);
+const LiveCodingQuestions = lazy(() =>
+  import('./pages/admin/LiveCodingQuestions').then((m) => ({
+    default: m.LiveCodingQuestions,
+  }))
+);
 
 // Isolated development-only preview routes (statically false in production builds).
 const PreviewRoutes =
@@ -401,30 +446,86 @@ function ScrollAndRoutes() {
         />
 
         {/* ── Admin portal routes (protected; backend role = 'superadmin') ──── */}
-        {[
-          { path: '/admin/dashboard', area: 'Admin Dashboard' },
-          { path: '/admin/recruiter-approvals', area: 'Recruiter Approvals' },
-          { path: '/admin/current-recruiters', area: 'Current Recruiters' },
-          { path: '/admin/job-approvals', area: 'Job Approvals' },
-          { path: '/admin/question-bank', area: 'Question Bank' },
-          { path: '/admin/coding-questions', area: 'Coding Questions' },
-          { path: '/admin/users-management', area: 'Users Management' },
-          { path: '/admin/analytics', area: 'Platform Analytics' },
-        ].map((route) => (
-          <Route
-            key={route.path}
-            path={route.path}
-            element={
-              <ProtectedRoute allowedRoles={['superadmin']}>
-                <ProtectedNotice
-                  area={route.area}
-                  stageLabel="Step 8 — Admin portal integration"
-                  description="Your superadmin session is authenticated. Live administration views are being connected to the FastAPI backend and are not displaying sample records here."
-                />
-              </ProtectedRoute>
-            }
-          />
-        ))}
+        <Route
+          path="/admin/dashboard"
+          element={
+            <ProtectedRoute allowedRoles={['superadmin']}>
+              <LiveAdminLayout>
+                <LiveAdminDashboard />
+              </LiveAdminLayout>
+            </ProtectedRoute>
+          }
+        />
+        <Route
+          path="/admin/analytics"
+          element={
+            <ProtectedRoute allowedRoles={['superadmin']}>
+              <LiveAdminLayout>
+                <LiveAdminAnalytics />
+              </LiveAdminLayout>
+            </ProtectedRoute>
+          }
+        />
+        <Route
+          path="/admin/recruiter-approvals"
+          element={
+            <ProtectedRoute allowedRoles={['superadmin']}>
+              <LiveAdminLayout>
+                <LiveRecruiterApprovals />
+              </LiveAdminLayout>
+            </ProtectedRoute>
+          }
+        />
+        <Route
+          path="/admin/current-recruiters"
+          element={
+            <ProtectedRoute allowedRoles={['superadmin']}>
+              <LiveAdminLayout>
+                <LiveCurrentRecruiters />
+              </LiveAdminLayout>
+            </ProtectedRoute>
+          }
+        />
+        <Route
+          path="/admin/job-approvals"
+          element={
+            <ProtectedRoute allowedRoles={['superadmin']}>
+              <LiveAdminLayout>
+                <LiveJobApprovals />
+              </LiveAdminLayout>
+            </ProtectedRoute>
+          }
+        />
+        <Route
+          path="/admin/users-management"
+          element={
+            <ProtectedRoute allowedRoles={['superadmin']}>
+              <LiveAdminLayout>
+                <LiveUsersManagement />
+              </LiveAdminLayout>
+            </ProtectedRoute>
+          }
+        />
+        <Route
+          path="/admin/question-bank"
+          element={
+            <ProtectedRoute allowedRoles={['superadmin']}>
+              <LiveAdminLayout>
+                <LiveQuestionBank />
+              </LiveAdminLayout>
+            </ProtectedRoute>
+          }
+        />
+        <Route
+          path="/admin/coding-questions"
+          element={
+            <ProtectedRoute allowedRoles={['superadmin']}>
+              <LiveAdminLayout>
+                <LiveCodingQuestions />
+              </LiveAdminLayout>
+            </ProtectedRoute>
+          }
+        />
 
         {/* ── Development-only visual preview (excluded from production) ─────── */}
         {PreviewRoutes && (

@@ -54,7 +54,7 @@ export interface ApprovedJobRecord {
   description: string;
   required_skills: string;
   required_skill_level: string | null;
-  experience_required: string;
+  experience_required: string | null;
   salary: string | null;
   location: string | null;
   job_type: string | null;
@@ -222,6 +222,7 @@ export function parseApprovedJobsResponse(raw: unknown): ApprovedJobRecord[] | n
   for (const item of raw.data) {
     if (!isRecord(item)) return null;
     const skillLevel = item.required_skill_level ?? null;
+    const experienceRequired = item.experience_required ?? null;
     const salary = item.salary ?? null;
     const location = item.location ?? null;
     const jobType = item.job_type ?? null;
@@ -234,7 +235,7 @@ export function parseApprovedJobsResponse(raw: unknown): ApprovedJobRecord[] | n
       typeof item.description !== 'string' ||
       typeof item.required_skills !== 'string' ||
       !isNullableString(skillLevel) ||
-      typeof item.experience_required !== 'string' ||
+      !isNullableString(experienceRequired) ||
       !isNullableString(salary) ||
       !isNullableString(location) ||
       !isNullableString(jobType) ||
@@ -250,7 +251,7 @@ export function parseApprovedJobsResponse(raw: unknown): ApprovedJobRecord[] | n
       description: item.description,
       required_skills: item.required_skills,
       required_skill_level: skillLevel,
-      experience_required: item.experience_required,
+      experience_required: experienceRequired,
       salary,
       location,
       job_type: jobType,

@@ -12,6 +12,7 @@ import {
 import { normalizeApiError } from '../services/apiErrors';
 import { fetchMeRequest, loginRequest, registerRequest } from '../services/authService';
 import { isVisualPreviewLocation } from '../lib/authRouting';
+import { SessionIdentityTracker } from '../lib/sessionIdentity';
 import type {
   AuthStatus,
   AuthUser,
@@ -49,8 +50,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     isVisualPreviewLocation(window.location.pathname)
   );
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [sessionId, setSessionId] = useState<number>(0);
 
   const sessionVersionRef = useRef(0);
+  const sessionIdentityRef = useRef(new SessionIdentityTracker());
   const activeTokenRef = useRef<string | null>(null);
   const expiryTimerRef = useRef<number | null>(null);
   const lastVerifiedAtRef = useRef<number>(0);
@@ -76,6 +79,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       lastVerifiedAtRef.current = 0;
       setToken(null);
       setUser(null);
+      setSessionId(sessionIdentityRef.current.invalidateSession());
       setErrorMessage(
         cleared
           ? nextError
@@ -101,6 +105,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         const verifiedUser = await fetchMeRequest(candidateToken);
         if (sessionVersionRef.current !== version) return;
         lastVerifiedAtRef.current = Date.now();
+        setSessionId(
+          sessionIdentityRef.current.resolveVerifiedSession(verifiedUser.user_id, candidateToken)
+        );
         setToken(candidateToken);
         setUser(verifiedUser);
         setStatus('authenticated');
@@ -112,12 +119,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           // Rejected token, deleted account, unknown role, or malformed response -> fail closed.
           clearStoredToken();
           activeTokenRef.current = null;
+          setSessionId(sessionIdentityRef.current.invalidateSession());
           setToken(null);
           setUser(null);
           setStatus('unauthenticated');
           setErrorMessage(normalized.message);
         } else {
           // Network outage, timeout, or 5xx -> keep stored token, never show protected content.
+          sessionIdentityRef.current.markUnavailable();
           setToken(candidateToken);
           setUser(null);
           setStatus('unavailable');
@@ -253,6 +262,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       if (!persisted) {
         clearStoredToken();
         activeTokenRef.current = null;
+        setSessionId(sessionIdentityRef.current.invalidateSession());
         setToken(null);
         setUser(null);
         setStatus('unauthenticated');
@@ -272,6 +282,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         }
         lastVerifiedAtRef.current = Date.now();
         setPreviewInitSkipped(false);
+        setSessionId(
+          sessionIdentityRef.current.startNewSession(verifiedUser.user_id, loginData.access_token)
+        );
         setToken(loginData.access_token);
         setUser(verifiedUser);
         setErrorMessage(null);
@@ -285,12 +298,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         if (normalized.status === 401 || normalized.status === 403 || (normalized.status === null && !normalized.isNetworkError)) {
           clearStoredToken();
           activeTokenRef.current = null;
+          setSessionId(sessionIdentityRef.current.invalidateSession());
           setToken(null);
           setUser(null);
           setStatus('unauthenticated');
           setErrorMessage(normalized.message);
           throw new Error(normalized.message);
         }
+        sessionIdentityRef.current.markUnavailable();
         setPreviewInitSkipped(false);
         setToken(loginData.access_token);
         setUser(null);
@@ -371,6 +386,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       value={{
         user,
         token,
+        sessionId,
         status,
         loading: status === 'initializing',
         previewInitSkipped,

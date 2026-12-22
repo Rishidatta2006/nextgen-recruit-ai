@@ -25,6 +25,7 @@
 
 @layer base {
   :root {
+    color-scheme: light;
     --bg: 220 20% 97%;
     --surface: 0 0% 100%;
     --surface-subtle: 220 16% 94%;
@@ -37,18 +38,19 @@
     --text-muted: 218 14% 42%;
     --border: 220 16% 88%;
     --success: 158 64% 32%;
-    --warning: 32 92% 38%;
+    --warning: 32 92% 31%;
     --danger: 0 72% 46%;
   }
 
   .dark {
+    color-scheme: dark;
     --bg: 222 34% 7%;
     --surface: 222 30% 11%;
     --surface-subtle: 222 27% 14%;
     --surface-hover: 222 25% 17%;
     --primary: 213 84% 58%;
-    --primary-hover: 213 84% 50%;
-    --primary-fg: 0 0% 100%;
+    --primary-hover: 213 84% 65%;
+    --primary-fg: 222 42% 8%;
     --accent: 213 80% 66%;
     --text-main: 210 30% 95%;
     --text-muted: 215 16% 64%;

@@ -1549,4 +1549,20 @@ describe('types/recruiter interview scheduling, timezone safety, and human decis
     clearUncertainJobSubmitState(10, store);
     assert.equal(readUncertainJobSubmitState(10, store), null);
   });
+
+  it('isolates CandidatePerformance preview fixtures out of live recruiter module (guardrail)', async () => {
+    const fs = await import('node:fs');
+    const path = await import('node:path');
+    const { fileURLToPath } = await import('node:url');
+    const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+    const liveSrc = fs.readFileSync(path.join(root, 'src/pages/recruiter/CandidatePerformance.tsx'), 'utf8');
+    const layoutSrc = fs.readFileSync(path.join(root, 'src/components/recruiter/RecruiterLayout.tsx'), 'utf8');
+    const previewSrc = fs.readFileSync(path.join(root, 'src/pages/recruiter/CandidatePerformancePreview.tsx'), 'utf8');
+
+    assert.ok(!liveSrc.includes('Sarah Jenkins'), 'live CandidatePerformance must not contain preview name');
+    assert.ok(!liveSrc.includes('RecruiterDataContext') && !liveSrc.includes('useRecruiterData'), 'live CandidatePerformance must not import preview context');
+    assert.ok(previewSrc.includes('View Sarah Jenkins sample review'), 'preview component must preserve original sample label');
+    assert.ok(layoutSrc.includes('CandidatePerformancePreview'), 'preview route must load isolated preview module');
+    assert.ok(!layoutSrc.includes("import('../../pages/recruiter/CandidatePerformance')"), 'preview bundle must not import live module');
+  });
 });

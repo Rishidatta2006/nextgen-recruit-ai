@@ -6,10 +6,10 @@ from app.exam_database import get_exam_db
 from app.models.user import User
 from app.models.coding_question import CodingQuestion
 from app.models.coding_submission import CodingSubmission, CodingStatus
-from app.schemas.coding_schema import CodingQuestionOut, CodeSubmit, CodeSubmissionOut
+from app.schemas.coding_schema import CodingQuestionPublic, CodeSubmit, CodeSubmissionOut
 from app.utils.security import get_current_user
 from app.utils.dependencies import verify_recruiter_or_admin_exam_access
-from app.services.judge0_service import submit_code_judge0
+from app.services.judge0_service import submit_code_judge0, validate_usable_test_cases
 from app.services.behavioral_service import compute_metrics
 import logging
 
@@ -34,14 +34,15 @@ def _sanitize_hidden_test_results(results: list) -> list:
         for r in (results or [])
     ]
 
-@router.get("/question", response_model=CodingQuestionOut)
+@router.get("/question", response_model=CodingQuestionPublic)
 def get_assigned_coding_question(
     exam_db: Session = Depends(get_exam_db),
     current_user: User = Depends(get_current_user)
 ):
     """
-    Fetch a coding question for the candidate.
-    For simplicity, picks a random active coding question.
+    Fetch a coding question for the candidate using the explicit applicant-safe
+    CodingQuestionPublic schema (excludes hidden_test_cases, legacy language CSV,
+    and admin creation timestamps).
     """
     if current_user.role != "applicant":
         raise HTTPException(status_code=403, detail="Only applicants can fetch coding exams.")
@@ -50,23 +51,28 @@ def get_assigned_coding_question(
     if not question:
         raise HTTPException(status_code=404, detail="No coding questions available.")
     
-    # Explicitly map only candidate-safe fields; never return hidden test cases
-    return {
-        "id": question.id,
-        "title": question.title,
-        "description": question.description,
-        "difficulty": question.difficulty,
-        "language": question.language,
-        "allowed_languages": question.allowed_languages,
-        "input_format": question.input_format,
-        "output_format": question.output_format,
-        "constraints": question.constraints,
-        "sample_input": question.sample_input,
-        "sample_output": question.sample_output,
-        "hidden_test_cases": [],
-        "time_limit": question.time_limit,
-        "created_at": question.created_at,
-    }
+    allowed = question.allowed_languages if isinstance(question.allowed_languages, list) and question.allowed_languages else None
+    if not allowed:
+        if question.language and question.language.lower() != "all":
+            allowed = [l.strip() for l in question.language.split(",") if l.strip()]
+        else:
+            allowed = ["python", "java", "cpp", "javascript", "c"]
+
+    return CodingQuestionPublic(
+        id=question.id,
+        title=question.title,
+        description=question.description,
+        difficulty=question.difficulty.value if hasattr(question.difficulty, "value") else str(question.difficulty),
+        allowed_languages=allowed,
+        input_format=question.input_format,
+        output_format=question.output_format,
+        constraints=question.constraints,
+        sample_input=question.sample_input,
+        sample_output=question.sample_output,
+        time_limit=question.time_limit or 1.0,
+        question_number=1,
+        total_questions=1,
+    )
 
 @router.post("/submit", response_model=CodeSubmissionOut)
 async def submit_coding_exam(
@@ -86,26 +92,22 @@ async def submit_coding_exam(
     if not question:
         raise HTTPException(status_code=404, detail="Coding question not found.")
         
-    test_cases = question.hidden_test_cases or []
-    if not test_cases:
-        # If no test cases, we just default to success block
-        eval_result = {
-            "passed_tests": 1,
-            "total_tests": 1,
-            "score_percentage": 100.0,
-            "total_time": 0.0,
-            "max_memory": 0.0,
-            "results": [],
-            "status": "passed"
-        }
-    else:
-        # Run against Judge0
-        eval_result = await submit_code_judge0(
-            code=payload.code,
-            language=payload.language,
-            test_cases=test_cases,
-            time_limit=question.time_limit
+    test_cases = question.hidden_test_cases
+    if not validate_usable_test_cases(test_cases):
+        # Fail closed — never assign a passing/failing score or persist a submission
+        # when usable hidden test cases are unavailable.
+        raise HTTPException(
+            status_code=503,
+            detail="This coding question has no usable hidden test cases configured for evaluation.",
         )
+
+    # Run against Judge0
+    eval_result = await submit_code_judge0(
+        code=payload.code,
+        language=payload.language,
+        test_cases=test_cases,
+        time_limit=question.time_limit
+    )
 
     # Calculate final score penalty out of behavioral metrics
     # We use user_id as a proxy for exam_id in behavior tracking for standalone coding tests

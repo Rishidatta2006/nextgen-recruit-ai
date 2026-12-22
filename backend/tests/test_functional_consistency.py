@@ -292,13 +292,23 @@ def test_dashboard_deduplication_conflicts_and_no_exam_result_sync(env, caplog):
         "total_users",
         "total_applicants",
         "total_recruiters",
+        "total_superadmins",
+        "other_users",
+        "pending_recruiters",
+        "pending_jobs",
         "total_jobs",
+        "job_status_counts",
         "total_applications",
+        "application_stage_counts",
         "total_interviews",
+        "active_scheduled_interviews",
         "total_hires",
+        "selected_applications",
     }
     assert admin_stats["total_applications"] == 3
     assert admin_stats["total_hires"] == 2
+    assert admin_stats["selected_applications"] == 2
+    assert admin_stats["active_scheduled_interviews"] == 0
 
 
 def test_ai_interview_decision_persists_and_syncs_safely(env):
